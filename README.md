@@ -5,14 +5,14 @@
   </picture>
 </p>
 
-# @xhub/game-sdk
+# @x_hub/game-sdk
 
 English | [Русский](README.ru.md)
 
 X-Hub payments for games, in TypeScript. One package, two entries:
 
-- `@xhub/game-sdk/server`: your backend talks to the X-Hub API: payments, refunds, webhook check, order verdict. Keys live only here.
-- `@xhub/game-sdk/web`: the payment sheet that slides over any game and sends the player to the X-Hub payment page.
+- `@x_hub/game-sdk/server`: your backend talks to the X-Hub API: payments, refunds, webhook check, order verdict. Keys live only here.
+- `@x_hub/game-sdk/web`: the payment sheet that slides over any game and sends the player to the X-Hub payment page.
 
 What the SDK does: creates the payment for an order, opens the X-Hub payment page, waits for the outcome, tells your backend whether an order is paid. What it does not do: deliver goods, keep purchase history, know your products or players. Delivery is yours, and only your backend decides it.
 
@@ -20,21 +20,11 @@ Rules worth reading before any code: [Best practices](#best-practices). For an A
 
 ## Install
 
-The package is not on npm yet. Two ways in:
+```bash
+npm i @x_hub/game-sdk
+```
 
-- From a git tag of this repository:
-
-  ```bash
-  npm i github:XHUB-Team/xhub-sdk-game#v0.1.0
-  ```
-
-- From the tarball attached to a GitHub release (built with `npm pack`):
-
-  ```bash
-  npm i ./xhub-game-sdk-0.1.0.tgz
-  ```
-
-The package ships `dist`, `examples` and `skills`, so the examples and the agent skill named below are in `node_modules/@xhub/game-sdk` too.
+The package ships `dist`, `examples` and `skills`, so the examples and the agent skill named below are in `node_modules/@x_hub/game-sdk` too.
 
 Server entry: Node 20+. Web entry: browsers of the last two years, Android and iOS WebView, no dependencies, under 30 KB gzip.
 
@@ -50,7 +40,7 @@ tap "Buy" -> sheet.buy -> your backend creates the order (price from your catalo
 ### Backend
 
 ```ts
-import { checkOrderPayment, createXHubClient, verifyWebhook, XHubError, XHubWebhookError } from '@xhub/game-sdk/server';
+import { checkOrderPayment, createXHubClient, verifyWebhook, XHubError, XHubWebhookError } from '@x_hub/game-sdk/server';
 
 const xhub = createXHubClient({ apiKey: process.env.XHUB_API_KEY!, apiSecret: process.env.XHUB_API_SECRET! });
 
@@ -120,7 +110,7 @@ Client options: `apiKey`, `apiSecret`, `baseUrls` (default `DEFAULT_BASE_URLS`: 
 ### Game
 
 ```ts
-import { httpGameBackend, mountXHubSheet } from '@xhub/game-sdk/web';
+import { httpGameBackend, mountXHubSheet } from '@x_hub/game-sdk/web';
 
 const sheet = mountXHubSheet({
   backend: httpGameBackend({ baseUrl: 'https://game.example.com/api', getToken: () => session.token }),
@@ -148,7 +138,7 @@ The sheet polls your backend every 2 s for the first 2 minutes, then every 5 s, 
 `httpGameBackend` speaks this protocol; implement it on your backend, or pass your own object as `backend`:
 
 ```ts
-import { BackendError, type GameBackend } from '@xhub/game-sdk/web';
+import { BackendError, type GameBackend } from '@x_hub/game-sdk/web';
 
 const backend: GameBackend = {
   async createOrder(productId) { throw new BackendError('UNKNOWN_PRODUCT'); },
