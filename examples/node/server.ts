@@ -10,7 +10,7 @@ import {
   verifyWebhook,
   type PaymentMethod,
   type XHubClient,
-} from '@x_hub/game-sdk/server';
+} from '@x_hub/sdk-game/server';
 
 const CATALOG: Record<string, { title: string; amountRub: string; gems: number }> = {
   gems_100: { title: '100 gems', amountRub: '10.00', gems: 100 },

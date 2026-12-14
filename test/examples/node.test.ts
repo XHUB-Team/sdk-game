@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { XHubError, type CreatePaymentInput, type Payment } from '@x_hub/game-sdk/server';
+import { XHubError, type CreatePaymentInput, type Payment } from '@x_hub/sdk-game/server';
 import { createApp, type AppDeps } from '../../examples/node/server.js';
 
 const SECRET = 'whsec_test';
