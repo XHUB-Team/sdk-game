@@ -1,14 +1,14 @@
 ---
 name: xhub-game-sdk
-description: Use when adding X-Hub in-game purchases to a game with the @x_hub/game-sdk TypeScript package - the payment sheet over a web or WebGL game (mountXHubSheet, httpGameBackend, bridgeGameBackend, the WebView bridge for Unity and other engines), the merchant game backend (createXHubClient, createPayment, verifyWebhook, checkOrderPayment), order verdicts, delivering goods once, late payments, sandbox testing.
+description: Use when adding X-Hub in-game purchases to a game with the @x_hub/sdk-game TypeScript package - the payment sheet over a web or WebGL game (mountXHubSheet, httpGameBackend, bridgeGameBackend, the WebView bridge for Unity and other engines), the merchant game backend (createXHubClient, createPayment, verifyWebhook, checkOrderPayment), order verdicts, delivering goods once, late payments, sandbox testing.
 ---
 
 # X-Hub game SDK
 
-`@x_hub/game-sdk` is one TypeScript package with two entries. The game never talks to X-Hub and never holds keys: it talks to the merchant backend, and only the backend talks to X-Hub.
+`@x_hub/sdk-game` is one TypeScript package with two entries. The game never talks to X-Hub and never holds keys: it talks to the merchant backend, and only the backend talks to X-Hub.
 
-- `@x_hub/game-sdk/server` (Node 20+): `createXHubClient` (payments, refunds, sandbox), `DEFAULT_BASE_URLS`, `verifyWebhook`, `checkOrderPayment`, `orderVerdict`, `PAYMENT_STATUSES`, `XHubError`, `XHubWebhookError`, and the types of inputs and answers (`CreatePaymentInput`, `Payment`, `Refund`, `Page`, `OrderVerdict`, ...).
-- `@x_hub/game-sdk/web` (browser, WebView): `mountXHubSheet` (returns `buy`, `close`, `destroy`), `httpGameBackend`, `bridgeGameBackend`, `isAllowedPaymentUrl`, `BackendError`, and the types `GameBackend`, `OrderView`, `BuyResult`, `BridgeIn`, `BridgeOut`, `MountOptions`, ...
+- `@x_hub/sdk-game/server` (Node 20+): `createXHubClient` (payments, refunds, sandbox), `DEFAULT_BASE_URLS`, `verifyWebhook`, `checkOrderPayment`, `orderVerdict`, `PAYMENT_STATUSES`, `XHubError`, `XHubWebhookError`, and the types of inputs and answers (`CreatePaymentInput`, `Payment`, `Refund`, `Page`, `OrderVerdict`, ...).
+- `@x_hub/sdk-game/web` (browser, WebView): `mountXHubSheet` (returns `buy`, `close`, `destroy`), `httpGameBackend`, `bridgeGameBackend`, `isAllowedPaymentUrl`, `BackendError`, and the types `GameBackend`, `OrderView`, `BuyResult`, `BridgeIn`, `BridgeOut`, `MountOptions`, ...
 
 The package does not deliver goods, keep purchase history or know products and players. The integrator writes the backend: catalog, orders, delivery.
 
