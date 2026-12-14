@@ -5,6 +5,14 @@
   </picture>
 </p>
 
+<p align="center">
+  <a href="https://www.npmjs.com/package/@x_hub/sdk-game"><img src="https://img.shields.io/npm/v/@x_hub/sdk-game?color=b5e61d&label=npm&logo=npm" alt="npm version"></a>
+  <a href="https://github.com/XHUB-Team/sdk-game/actions/workflows/ci.yml"><img src="https://github.com/XHUB-Team/sdk-game/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/npm/types/@x_hub/sdk-game?logo=typescript&logoColor=white" alt="TypeScript types">
+  <img src="https://img.shields.io/node/v/@x_hub/sdk-game?logo=node.js&logoColor=white" alt="Node version">
+  <a href="LICENSE"><img src="https://img.shields.io/npm/l/@x_hub/sdk-game" alt="MIT license"></a>
+</p>
+
 # @x_hub/sdk-game
 
 English | [Русский](README.ru.md)
