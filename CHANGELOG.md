@@ -1,21 +1,21 @@
 # Changelog
 
-All notable changes to `@x_hub/game-sdk`. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions: [SemVer](https://semver.org/).
+All notable changes to `@x_hub/sdk-game`. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions: [SemVer](https://semver.org/).
 
-Все заметные изменения пакета `@x_hub/game-sdk` на русском идут вторым разделом ниже.
+Все заметные изменения пакета `@x_hub/sdk-game` на русском идут вторым разделом ниже.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-14
 
 ### Changed
 
-- the package is renamed to `@x_hub/game-sdk` and installs from npm: `npm i @x_hub/game-sdk`; imports change to `@x_hub/game-sdk/server` and `@x_hub/game-sdk/web`, the API stays the same
+- the package is renamed to `@x_hub/sdk-game` and installs from npm: `npm i @x_hub/sdk-game`; imports change to `@x_hub/sdk-game/server` and `@x_hub/sdk-game/web`, the API stays the same
 - releases are published to npm from GitHub Actions on a version tag, with provenance
 
-## [Unreleased] (на русском)
+## [0.2.0] - 2026-12-14 (на русском)
 
 ### Changed
 
-- пакет переименован в `@x_hub/game-sdk` и ставится из npm: `npm i @x_hub/game-sdk`; импорты меняются на `@x_hub/game-sdk/server` и `@x_hub/game-sdk/web`, API прежний
+- пакет переименован в `@x_hub/sdk-game` и ставится из npm: `npm i @x_hub/sdk-game`; импорты меняются на `@x_hub/sdk-game/server` и `@x_hub/sdk-game/web`, API прежний
 - выпуски публикуются в npm из GitHub Actions по тегу версии, с provenance
 
 ## [0.1.0] - 2026-12-11
@@ -48,5 +48,5 @@ First release.
 - README на английском и русском с путём покупки, контрактом `GameBackend` и моста, ошибками и правилами интеграции; скилл `xhub-game-sdk` для ИИ-агента; примеры и скилл входят в пакет
 - лицензия MIT
 
-[Unreleased]: https://github.com/XHUB-Team/xhub-sdk-game/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/XHUB-Team/xhub-sdk-game/releases/tag/v0.1.0
+[0.2.0]: https://github.com/XHUB-Team/sdk-game/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/XHUB-Team/sdk-game/releases/tag/v0.1.0
