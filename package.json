@@ -1,11 +1,11 @@
 {
-  "name": "@x_hub/game-sdk",
-  "version": "0.1.0",
+  "name": "@x_hub/sdk-game",
+  "version": "0.2.0",
   "description": "X-Hub payments for games: server client and in-game payment sheet",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/XHUB-Team/xhub-sdk-game.git"
+    "url": "git+https://github.com/XHUB-Team/sdk-game.git"
   },
   "type": "module",
   "exports": {

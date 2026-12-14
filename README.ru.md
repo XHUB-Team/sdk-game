@@ -5,14 +5,14 @@
   </picture>
 </p>
 
-# @x_hub/game-sdk
+# @x_hub/sdk-game
 
 [English](README.md) | Русский
 
 Платежи X-Hub для игр, на TypeScript. Один пакет, две точки входа:
 
-- `@x_hub/game-sdk/server`: ваш бэкенд говорит с API X-Hub: платежи, возвраты, проверка вебхука, вердикт по заказу. Ключи живут только здесь.
-- `@x_hub/game-sdk/web`: окно оплаты, которое выезжает поверх любой игры и отправляет игрока на страницу оплаты X-Hub.
+- `@x_hub/sdk-game/server`: ваш бэкенд говорит с API X-Hub: платежи, возвраты, проверка вебхука, вердикт по заказу. Ключи живут только здесь.
+- `@x_hub/sdk-game/web`: окно оплаты, которое выезжает поверх любой игры и отправляет игрока на страницу оплаты X-Hub.
 
 Что делает SDK: создаёт платёж по заказу, открывает страницу оплаты X-Hub, ждёт исхода, сообщает вашему бэкенду, оплачен ли заказ. Чего не делает: не выдаёт товар, не хранит историю покупок, не знает ваших товаров и игроков. Выдача за вами, и решает о ней только ваш бэкенд.
 
@@ -21,10 +21,10 @@
 ## Установка
 
 ```bash
-npm i @x_hub/game-sdk
+npm i @x_hub/sdk-game
 ```
 
-В пакет входят `dist`, `examples` и `skills`, поэтому примеры и навык для агента, названные ниже, лежат и в `node_modules/@x_hub/game-sdk`.
+В пакет входят `dist`, `examples` и `skills`, поэтому примеры и навык для агента, названные ниже, лежат и в `node_modules/@x_hub/sdk-game`.
 
 Серверная точка входа: Node 20+. Веб-точка входа: браузеры последних двух лет, WebView Android и iOS, без зависимостей, меньше 30 КБ в gzip.
 
@@ -42,7 +42,7 @@ tap "Buy" -> sheet.buy -> your backend creates the order (price from your catalo
 ### Бэкенд
 
 ```ts
-import { checkOrderPayment, createXHubClient, verifyWebhook, XHubError, XHubWebhookError } from '@x_hub/game-sdk/server';
+import { checkOrderPayment, createXHubClient, verifyWebhook, XHubError, XHubWebhookError } from '@x_hub/sdk-game/server';
 
 const xhub = createXHubClient({ apiKey: process.env.XHUB_API_KEY!, apiSecret: process.env.XHUB_API_SECRET! });
 
@@ -112,7 +112,7 @@ try {
 ### Игра
 
 ```ts
-import { httpGameBackend, mountXHubSheet } from '@x_hub/game-sdk/web';
+import { httpGameBackend, mountXHubSheet } from '@x_hub/sdk-game/web';
 
 const sheet = mountXHubSheet({
   backend: httpGameBackend({ baseUrl: 'https://game.example.com/api', getToken: () => session.token }),
@@ -140,7 +140,7 @@ await refreshInventoryFromYourBackend();
 `httpGameBackend` говорит по этому протоколу; реализуйте его на своём бэкенде или передайте свой объект как `backend`:
 
 ```ts
-import { BackendError, type GameBackend } from '@x_hub/game-sdk/web';
+import { BackendError, type GameBackend } from '@x_hub/sdk-game/web';
 
 const backend: GameBackend = {
   async createOrder(productId) { throw new BackendError('UNKNOWN_PRODUCT'); },
