@@ -1,8 +1,12 @@
 {
-  "name": "@xhub/game-sdk",
+  "name": "@x_hub/game-sdk",
   "version": "0.1.0",
   "description": "X-Hub payments for games: server client and in-game payment sheet",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/XHUB-Team/xhub-sdk-game.git"
+  },
   "type": "module",
   "exports": {
     "./server": {
@@ -21,6 +25,9 @@
   ],
   "engines": {
     "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "rm -rf dist && npm run build:server && npm run build:web && npm run build:types",
