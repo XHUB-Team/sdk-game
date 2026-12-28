@@ -39,6 +39,12 @@ namespace UnityEngine
     }
 }
 
+namespace AOT
+{
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class MonoPInvokeCallbackAttribute : Attribute { public MonoPInvokeCallbackAttribute(Type type) { } }
+}
+
 namespace UnityEngine.Scripting { public sealed class PreserveAttribute : Attribute { } }
 
 namespace UnityEngine.UI

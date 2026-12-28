@@ -4,6 +4,30 @@ All notable changes to `@x_hub/sdk-game`. Format: [Keep a Changelog](https://kee
 
 Все заметные изменения пакета `@x_hub/sdk-game` на русском идут вторым разделом ниже.
 
+## [0.4.0] - 2026-12-28
+
+### Added
+
+- the native iOS library (`ios/`, a Swift package, iOS 16.4+): the same one call `XHubPay.buy`, the card page in Safari inside the game, SBP straight to the bank application when the order has `sbpLink`
+- iPhone and iPad builds in the Unity package: `XHubPay.Buy` works as on Android; an editor script adds the `xhub-game` URL scheme to Info.plist and stops an iOS build below 16.4
+- ready `xhub-sdk-ios-0.4.0.zip` on the release page
+
+### Changed
+
+- **examples:** the `/return` page of the node backend opens the game on iPhone and iPad too, by `xhub-game://return`
+
+## [0.4.0] - 2026-12-28 (на русском)
+
+### Added
+
+- родная библиотека iOS (`ios/`, Swift-пакет, iOS 16.4+): та же одна команда `XHubPay.buy`, страница карты в Safari внутри игры, СБП сразу в приложение банка, когда у заказа есть `sbpLink`
+- сборки для iPhone и iPad в пакете Unity: `XHubPay.Buy` работает как на Android; скрипт редактора добавляет схему `xhub-game` в Info.plist и останавливает сборку iOS ниже 16.4
+- готовый `xhub-sdk-ios-0.4.0.zip` на странице выпуска
+
+### Changed
+
+- **примеры:** страница `/return` бэкенда на node открывает игру и на iPhone и iPad, ссылкой `xhub-game://return`
+
 ## [0.3.0] - 2026-12-28
 
 ### Changed

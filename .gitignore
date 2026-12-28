@@ -5,4 +5,14 @@ test/artifacts/
 data.json
 .env
 unity/Runtime/Plugins/Android/*.aar
+# iOS в пакете Unity: ядро и панель кладутся перед упаковкой, как aar у Android
+unity/Runtime/Plugins/iOS/XHubCore.swift
+unity/Runtime/Plugins/iOS/XHubSDK.bundle/sheet.html
 .env.*
+
+# iOS: проект и Info.plist пишет XcodeGen, панель собирается из src/web
+ios/demo/*.xcodeproj/
+ios/demo/Info.plist
+ios/demo/FakeBank/Info.plist
+ios/XHubSDK/Sources/XHubSDK/Resources/sheet.html
+.build/

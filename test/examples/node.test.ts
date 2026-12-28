@@ -719,4 +719,19 @@ describe('example backend', () => {
     expect(res.headers.get('content-type')).toContain('text/html');
     expect(await res.text()).toContain('scheme=xhub-game;package=');
   });
+
+  it.each([
+    ['Android', 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0', 5, 'intent://return#Intent;scheme=xhub-game;package=online.xhub.sdk.demo;end'],
+    ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1', 5, 'xhub-game://return'],
+    ['iPad that names itself a Mac', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', 5, 'xhub-game://return'],
+    ['computer', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', 0, null],
+  ])('/return sends the player back to the game: %s', async (_name, userAgent, maxTouchPoints, expected) => {
+    const page = await (await fetch(`${base}/return`)).text();
+    const script = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!;
+    const link = { href: /id="go" href="([^"]+)"/.exec(page)![1]!, className: '' };
+    const location = { href: '' };
+    new Function('document', 'navigator', 'location', script)({ getElementById: () => link }, { userAgent, maxTouchPoints }, location);
+    expect(location.href).toBe(expected ?? '');
+    expect(link.className !== '').toBe(expected !== null);
+  });
 });

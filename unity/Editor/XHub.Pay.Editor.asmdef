@@ -1,0 +1,6 @@
+{
+    "name": "XHub.Pay.Editor",
+    "rootNamespace": "XHub",
+    "includePlatforms": ["Editor"],
+    "defineConstraints": ["UNITY_IOS"]
+}

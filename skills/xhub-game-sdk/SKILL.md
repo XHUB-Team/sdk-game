@@ -1,6 +1,6 @@
 ---
 name: xhub-game-sdk
-description: Use when adding X-Hub in-game purchases to a game with the @x_hub/sdk-game TypeScript package - the payment sheet over a web or WebGL game (mountXHubSheet, httpGameBackend, bridgeGameBackend, the WebView bridge for Unity and other engines), the merchant game backend (createXHubClient, createPayment, verifyWebhook, checkOrderPayment), order verdicts, delivering goods once, the native Android library and Unity package (XHubPay.buy), late payments, sandbox testing.
+description: Use when adding X-Hub in-game purchases to a game with the @x_hub/sdk-game TypeScript package - the payment sheet over a web or WebGL game (mountXHubSheet, httpGameBackend, bridgeGameBackend, the WebView bridge for Unity and other engines), the merchant game backend (createXHubClient, createPayment, verifyWebhook, checkOrderPayment), order verdicts, delivering goods once, the native Android and iOS libraries and Unity package (XHubPay.buy), late payments, sandbox testing.
 ---
 
 # X-Hub game SDK
@@ -22,7 +22,7 @@ Paths are relative to the root of the package repository; X-Hub docs are at http
 | Backend endpoints the sheet calls, order shape, error codes | `README.md`, "Your backend for the sheet" |
 | A working backend to copy from | `examples/node/server.ts` |
 | A page with the sheet | `examples/web/index.html` |
-| A native Android or Unity game: one call `XHubPay.buy` | `android/README.md`, `unity/README.md` (GitHub, not in npm) |
+| A native Android, iOS or Unity game: one call `XHubPay.buy` | `android/README.md`, `ios/README.md`, `unity/README.md` (GitHub, not in npm) |
 | Unity WebGL or another engine WebView | `README.md`, "Game engines: the WebView bridge"; `examples/unity/README.md` |
 | `XHubError` kinds and what to do | `README.md`, "Errors of the server entry" |
 | Rules with reasons | `README.md`, "Best practices" |
@@ -35,10 +35,10 @@ Paths are relative to the root of the package repository; X-Hub docs are at http
 ## Steps
 
 1. Backend: a server-side catalog with prices as strings (`"170.00"`); orders bound to the player; `POST /orders`, `POST /orders/:id/pay`, `GET /orders/:id` answering the order shape from the README (with `serverTime`), refusals as `{ error, message }`.
-2. `pay` calls `createPayment` with `orderId`, the amount from the order, `method` (`sbp`, `card`, or `sberpay`; the sheet offers `sbp` and `card`), `description`, the player as `customer: { id, registeredAt, phone, email }`, `successUrl` (for Android an address on your game server that ends with `/return`, see `android/README.md`), `webhookUrl` (all required, a missing one throws `kind: 'input'`), and `extra: { ttl_minutes: 15 }` (without it an SBP link may be deferred: `expires_at` is 24 hours ahead and changes when the player opens it); stores `payment.id`, `payment_url`, `expires_at`; for `sbp` also `sbpLink` from `getSbpLink(payment.id)` (not read: retry on the next `pay`). With `sbpLink` the Android sheet opens the bank app at once, without it the page. A repeated `pay` answers the stored payment.
+2. `pay` calls `createPayment` with `orderId`, the amount from the order, `method` (`sbp`, `card`, or `sberpay`; the sheet offers `sbp` and `card`), `description`, the player as `customer: { id, registeredAt, phone, email }`, `successUrl` (for Android and iOS an address on your game server that ends with `/return`, see `android/README.md`), `webhookUrl` (all required, a missing one throws `kind: 'input'`), and `extra: { ttl_minutes: 15 }` (without it an SBP link may be deferred: `expires_at` is 24 hours ahead and changes when the player opens it); stores `payment.id`, `payment_url`, `expires_at`; for `sbp` also `sbpLink` from `getSbpLink(payment.id)` (not read: retry on the next `pay`). With `sbpLink` the Android or iOS sheet opens the bank app at once, without it the page. A repeated `pay` answers the stored payment.
 3. Webhook endpoint: `verifyWebhook({ rawBody, headers, secret })` on the raw body, find the order by `paymentId`, `checkOrderPayment(client, { paymentId, orderId, amountRub })`, deliver on `paid`.
 4. `GET /orders/:id` and a game-start endpoint re-read the payment of waiting and expired orders the same way: the sheet sees only your order, so `GET /orders/:id` must call `checkOrderPayment` itself and move `state` (the table is in the README), it cannot wait for the webhook. `POST /orders` always makes a new order, with the optional `methods`.
-5. Web game: `mountXHubSheet({ backend: httpGameBackend({ baseUrl, getToken }), container })`, `sheet.buy(productId, { title, description })`. Android: `XHubPay.configure(serverUrl, token)`, `XHubPay.buy(activity, productId, display, callback)`; Unity: `XHubPay.Configure(serverUrl, token)`, `XHubPay.Buy(productId, display, done)`; no sheet of your own. The answer is `paid`, `pending`, `closed` or `failed`; then refresh the inventory from the backend whatever it is. `display.icon` shows the product image; `onEvent` (web) or `XHubPay.onEvent` (Android) hears the steps of the sheet.
+5. Web game: `mountXHubSheet({ backend: httpGameBackend({ baseUrl, getToken }), container })`, `sheet.buy(productId, { title, description })`. Android: `XHubPay.configure(serverUrl, token)`, `XHubPay.buy(activity, productId, display, callback)`; iOS: `XHubPay.configure(serverURL:token:)`, `XHubPay.buy(from:productId:display:completion:)`, URL scheme `xhub-game` in Info.plist and its links to `XHubPay.handle`; Unity: `XHubPay.Configure(serverUrl, token)`, `XHubPay.Buy(productId, display, done)`; no sheet of your own. The answer is `paid`, `pending`, `closed` or `failed`; then refresh the inventory from the backend whatever it is. `display.icon` shows the product image; `onEvent` (web) or `XHubPay.onEvent` (Android, iOS) hears the steps of the sheet.
 6. Test in the sandbox (`xh_test_` keys): paid, failed, expired, two webhooks, X-Hub unreachable during the webhook.
 
 ## Rules

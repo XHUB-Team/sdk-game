@@ -48,7 +48,7 @@ The three order endpoints from the [package README](../README.md#your-backend-fo
 
 - `sbpLink` in the order of an SBP payment, so that the bank opens at once;
 - answer 404 to an order of another player;
-- pass an address on the same host that ends with `/return` as `successUrl`. The sheet catches the address itself. A bank that returns the player through a browser opens the page at that address, so it must open the game: copy [examples/node/return.html](../examples/node/return.html) and put your application id into it.
+- pass an address on the same host that ends with `/return` as `successUrl`. The sheet catches the address itself. A bank that returns the player through a browser opens the page at that address, so it must open the game: copy [examples/node/return.html](../examples/node/return.html) and put your application id into it. The same page opens an [iOS](../ios/README.md) game by `xhub-game://return`.
 
 ## Build it yourself and try
 

@@ -17,11 +17,11 @@
 
 English | [Русский](README.ru.md)
 
-X-Hub payments for games. One npm package in TypeScript with two entries, and native libraries for Android and Unity:
+X-Hub payments for games. One npm package in TypeScript with two entries, and native libraries for Android, iOS and Unity:
 
 - `@x_hub/sdk-game/server`: your backend talks to the X-Hub API: payments, refunds, webhook check, order verdict. Keys live only here.
 - `@x_hub/sdk-game/web`: the payment sheet that slides over any game and sends the player to the X-Hub payment page.
-- `android/` and `unity/`: a native Android library and a Unity package over it. One call (`XHubPay.buy`, in Unity `XHubPay.Buy`) opens the sheet over the game and answers once: [android/README.md](android/README.md), [unity/README.md](unity/README.md).
+- `android/`, `ios/` and `unity/`: native Android and iOS libraries and a Unity package over them. One call (`XHubPay.buy`, in Unity `XHubPay.Buy`) opens the sheet over the game and answers once: [android/README.md](android/README.md), [ios/README.md](ios/README.md), [unity/README.md](unity/README.md).
 
 What the SDK does: creates the payment for an order, opens the X-Hub payment page, waits for the outcome, tells your backend whether an order is paid. What it does not do: deliver goods, keep purchase history, know your products or players. Delivery is yours, and only your backend decides it.
 
@@ -35,7 +35,7 @@ npm i @x_hub/sdk-game
 
 The package ships `dist`, `examples` and `skills`, so the examples and the agent skill named below are in `node_modules/@x_hub/sdk-game` too.
 
-Server entry: Node 20+. Web entry: a browser or WebView (Chrome and Android WebView 87+, Safari 15.4+, Firefox 118+), no dependencies, under 30 KB gzip. Ready files of the Android library and the Unity package are on the [release page](https://github.com/XHUB-Team/sdk-game/releases/latest), they are not in npm.
+Server entry: Node 20+. Web entry: a browser or WebView (Chrome and Android WebView 87+, Safari 15.4+, Firefox 118+), no dependencies, under 30 KB gzip. Ready files of the Android library, the iOS package and the Unity package are on the [release page](https://github.com/XHUB-Team/sdk-game/releases/latest), they are not in npm.
 
 ## The path of one purchase
 
@@ -183,9 +183,9 @@ An order is:
 
 `methods` is optional: what this order can be paid with, `sbp` and `card`, in the order shown (take them from `listPaymentMethods`). One method: no picker; an empty list: payment unavailable; no field: both.
 
-`sbpLink` is optional: the bank link of an SBP payment. With it the Android and Unity sheet opens the bank the player tapped straight in its application. Read it with `getSbpLink` right after `createPayment`, keep it with the order and answer it from `pay` and `GET`; when the read failed, answer without it and read it again on the next `pay`. Without `sbpLink` the sheet opens `paymentUrl`, so SBP goes through the X-Hub payment page. X-Hub gives the link only to accounts that have it on: ask support. A web page does not use this field.
+`sbpLink` is optional: the bank link of an SBP payment. With it the Android, iOS and Unity sheet opens the bank the player tapped straight in its application. Read it with `getSbpLink` right after `createPayment`, keep it with the order and answer it from `pay` and `GET`; when the read failed, answer without it and read it again on the next `pay`. Without `sbpLink` the sheet opens `paymentUrl`, so SBP goes through the X-Hub payment page. X-Hub gives the link only to accounts that have it on: ask support. A web page does not use this field.
 
-`POST /orders` always makes a new order. `pay` comes again for the same order when the player returns or picks another bank: read its payment first, then answer the stored payment, or the paid order, not an error. Pass an address on your backend that ends with `/return` as `successUrl`: the page there opens the Android game, see [examples/node/return.html](examples/node/return.html).
+`POST /orders` always makes a new order. `pay` comes again for the same order when the player returns or picks another bank: read its payment first, then answer the stored payment, or the paid order, not an error. Pass an address on your backend that ends with `/return` as `successUrl`: the page there opens the Android or iOS game, see [examples/node/return.html](examples/node/return.html).
 
 `serverTime` is optional: your clock when you made the answer. With it the sheet counts how long the link lives on your clock, not on the player's device clock, which may be hours off. Without it the sheet uses the device clock at the moment the order arrived, and a link that looks expired the moment it was created is taken as a wrong device clock (the sheet then waits the 16 minutes it waits without `expiresAt`). Send it.
 
@@ -218,7 +218,7 @@ The sheet stores nothing about orders. On `GET /orders/:orderId` answer 404 to a
 
 ## Game engines: the WebView bridge
 
-A native Android game or Unity does not need the bridge: see [android](android/README.md) and [unity](unity/README.md).
+A native Android or iOS game or Unity does not need the bridge: see [android](android/README.md), [ios](ios/README.md) and [unity](unity/README.md).
 
 In an engine WebView the player token stays in the engine. Set `window.XHubHost = { post(json) { ... } }` before `mountXHubSheet` and pass `backend: bridgeGameBackend()`. Messages carry `v: 1`.
 
@@ -232,7 +232,7 @@ Engine to sheet, `window.XHubSheet.deliver(msg)`:
 | `{ v: 1, type: 'reply', id, ok, status, body }` | answer to a `request`, within 20 s of it (later replies are dropped and the sheet already shows "no connection"; keep the engine's own HTTP timeout below that). `body` is the order, or `{ error, message }` when `ok` is false, or `null` with no answer. `status` is the HTTP status of your backend: send it, a 401 or 403 then means a bad session whatever the body says. Without `status` only `{ "error": "UNAUTHORIZED" }` does. `ok: true` with a body that is not an order counts as no connection |
 | `{ v: 1, type: 'resume' }` | the player is back, in the game or from the bank page: the sheet asks at once and every second for 30 s |
 | `{ v: 1, type: 'back' }` | the system Back: one step back on the bank screens, otherwise the sheet closes |
-| `{ v: 1, type: 'open_failed' }` | the bank application did not open, the sheet shows the banks again. Only for an engine that opens bank applications, as the Android library does |
+| `{ v: 1, type: 'open_failed' }` | the bank application did not open, the sheet shows the banks again. Only for an engine that opens bank applications, as the Android and iOS libraries do |
 | `{ v: 1, type: 'close' }` | close the sheet |
 
 Sheet to engine, `window.XHubHost.post(JSON.stringify(msg))`:

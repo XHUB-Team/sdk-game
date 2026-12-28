@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+#if UNITY_IOS && !UNITY_EDITOR
+using System.Runtime.InteropServices;
+#endif
 using UnityEngine;
 using XHub;
 
@@ -20,8 +23,26 @@ static class Check
         if (!ok) Environment.ExitCode = 1;
     }
 
+#if UNITY_IOS && !UNITY_EDITOR
+    [DllImport("__Internal")]
+    static extern IntPtr xhub_test_called();
+
+    [DllImport("__Internal")]
+    static extern void xhub_test_answer(string status, string orderId, string reason);
+
+    [DllImport("__Internal")]
+    static extern void xhub_test_lose_sheet();
+
+    static string Called() => Marshal.PtrToStringAnsi(xhub_test_called());
+#endif
+
     static void Main()
     {
+#if UNITY_IOS && !UNITY_EDITOR
+        // Вместо Swift отвечает Stub.c, собранный в библиотеку: путь к ней в XHUB_STUB.
+        var stub = NativeLibrary.Load(Environment.GetEnvironmentVariable("XHUB_STUB"));
+        NativeLibrary.SetDllImportResolver(typeof(XHubPay).Assembly, (name, assembly, path) => name == "__Internal" ? stub : IntPtr.Zero);
+#endif
         var frames = new Frames();
         SynchronizationContext.SetSynchronizationContext(frames);
         int main = Thread.CurrentThread.ManagedThreadId, answeredIn = 0;
@@ -60,6 +81,32 @@ static class Check
         That(answer == null, "в потоке Android игра ответ не получает");
         frames.Next();
         That(answer.Status == BuyStatus.Pending && answer.OrderId == "ord_1" && answer.Reason == null, "ответ разобран");
+#elif UNITY_IOS && !UNITY_EDITOR
+        That(Called() == "buy gems|Самоцветы|Мешочек|https://game.example.com/gems.png|pass-2", "поля и пропуск момента покупки доходят до Swift");
+        BuyResult second = null;
+        XHubPay.Buy("gems", new ProductDisplay("t", null), r => second = r);
+        That(Called() == "buy gems|t|||pass-2", "без описания и картинки уходят пустые строки");
+        frames.Next();
+        That(second.Status == BuyStatus.Failed && second.Reason == "BUSY" && answer == null, "вторая покупка получает BUSY, первая ждёт");
+        xhub_test_answer("PENDING", "ord_1", null);
+        That(answer == null, "ответ не раньше следующего кадра");
+        frames.Next();
+        That(answer.Status == BuyStatus.Pending && answer.OrderId == "ord_1" && answer.Reason == null, "ответ разобран");
+
+        // Панель убрали вместе с экраном игры: прежняя покупка отвечает прямо из следующего вызова.
+        BuyResult lost = null, next = null;
+        XHubPay.Buy("gems", new ProductDisplay("t", "d"), r => lost = r);
+        xhub_test_lose_sheet();
+        XHubPay.Buy("gems", new ProductDisplay("t", "d"), r => next = r);
+        frames.Next();
+        That(lost.Status == BuyStatus.Closed && next == null, "ответ убранной панели достаётся прежней покупке");
+        xhub_test_answer("PAID", "ord_3", null);
+        frames.Next();
+        That(next.Status == BuyStatus.Paid && next.OrderId == "ord_3", "новая покупка получает свой ответ");
+        XHubPay.Buy("gems", new ProductDisplay("t", "d"), Done);
+        xhub_test_answer("FAILED", null, "NO_WINDOW");
+        frames.Next();
+        That(answer.Status == BuyStatus.Failed && answer.Reason == "NO_WINDOW", "после ответа можно покупать снова");
 #else
         That(answer == null, "ответ не раньше следующего кадра");
         frames.Next();

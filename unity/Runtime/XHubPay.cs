@@ -2,6 +2,10 @@ using System;
 using System.Threading;
 using UnityEngine;
 using UnityEngine.Scripting;
+#if UNITY_IOS && !UNITY_EDITOR
+using System.Runtime.InteropServices;
+using AOT;
+#endif
 
 namespace XHub
 {
@@ -59,6 +63,8 @@ namespace XHub
             playerToken = token;
 #if UNITY_ANDROID && !UNITY_EDITOR
             using (var sdk = new AndroidJavaClass("online.xhub.sdk.XHubPay")) sdk.CallStatic("configure", serverUrl, new Token());
+#elif UNITY_IOS && !UNITY_EDITOR
+            xhub_configure(serverUrl);
 #endif
         }
 
@@ -82,11 +88,46 @@ namespace XHub
             {
                 sdk.CallStatic("buy", activity, productId, shown, new Callback(Answer));
             }
+#elif UNITY_IOS && !UNITY_EDITOR
+            // Пропуск берётся до покупки, как на Android. Отказ вроде BUSY приходит прямо из вызова.
+            calling = Answer;
+            xhub_buy(productId ?? "", display.Title ?? "", display.Description ?? "", display.Icon ?? "", playerToken(), Answered);
+            if (calling != null)
+            {
+                open = calling;
+                calling = null;
+            }
 #else
-            Debug.Log($"XHubPay: покупка {productId} работает только в сборке Android");
+            Debug.Log($"XHubPay: покупка {productId} работает только в сборке Android или iOS");
             Answer(new BuyResult(BuyStatus.Failed, null, "UNSUPPORTED_PLATFORM"));
 #endif
         }
+
+#if UNITY_IOS && !UNITY_EDITOR
+        delegate void Reply(string status, string orderId, string reason);
+
+        [DllImport("__Internal")]
+        static extern void xhub_configure(string serverUrl);
+
+        [DllImport("__Internal")]
+        static extern void xhub_buy(string productId, string title, string description, string iconOrEmpty, string playerToken, Reply callback);
+
+        // Ссылка на делегат живёт всё время: нативная сторона зовёт его после возврата из xhub_buy.
+        static readonly Reply Answered = OnAnswer;
+        /// <summary>Покупка, что ждёт ответа, и покупка внутри вызова xhub_buy: функция ответа у них одна.</summary>
+        static Action<BuyResult> open, calling;
+
+        [MonoPInvokeCallback(typeof(Reply))]
+        static void OnAnswer(string status, string orderId, string reason)
+        {
+            // BUSY и отказ без открытой покупки относятся к той, что сейчас вызывает, остальное к открытой.
+            var fresh = calling != null && (open == null || reason == "BUSY");
+            var answer = fresh ? calling : open;
+            if (fresh) calling = null;
+            else open = null;
+            answer?.Invoke(new BuyResult((BuyStatus)Enum.Parse(typeof(BuyStatus), status, true), orderId, reason));
+        }
+#endif
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         sealed class Token : AndroidJavaProxy
