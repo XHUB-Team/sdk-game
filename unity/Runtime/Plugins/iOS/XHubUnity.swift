@@ -5,6 +5,9 @@ import UIKit
 /// status: PAID, CLOSED, PENDING или FAILED. Строки живут только во время вызова.
 public typealias XHubAnswer = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void
 
+public typealias XHubStep = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
+                                            UnsafePointer<CChar>?, UnsafePointer<CChar>?, Int64) -> Void
+
 @MainActor
 private enum UnityBridge {
     /// Пропуск игрока Unity отдаёт вместе с покупкой, как на Android.
@@ -56,6 +59,17 @@ public func xhubBuy(_ productId: UnsafePointer<CChar>, _ title: UnsafePointer<CC
         }
         UnityBridge.pass = pass
         XHubPay.buy(from: presenter, productId: product, display: display) { answer(callback, $0) }
+    }
+}
+
+@_cdecl("xhub_on_event")
+public func xhubOnEvent(_ callback: XHubStep) {
+    MainActor.assumeIsolated {
+        XHubPay.onEvent { event in
+            let texts = [event.type, event.productId, event.attemptId, event.orderId, event.method, event.screen].map { $0.flatMap { strdup($0) } }
+            callback(texts[0], texts[1], texts[2], texts[3], texts[4], texts[5], event.at)
+            texts.forEach { free($0) }
+        }
     }
 }
 

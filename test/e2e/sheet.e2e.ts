@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { PAY_URL, PRODUCT, buy, openGame, pollNow, result, setFake } from './game.js';
+import { PAY_URL, PRODUCT, buy, host, openGame, openSheet, pollNow, result, say, setFake, setHost } from './game.js';
 
 test('pay opens the X-Hub page in a new tab without opener, paid ends with paid', async ({ page }) => {
   await openGame(page);
@@ -289,10 +289,13 @@ test('the step beacons go to the payment origin and events reach the game', asyn
     `${PAYMENT}/step?s=sdk&e=closed&sc=success`,
   ]);
   const at = expect.any(Number);
-  const of = (type: string, more: object = {}) => ({ type, productId: 'gems_1000', orderId: 'ord_1', at, ...more });
+  const { attemptId } = atAnswer![0] as { attemptId: string };
+  expect(attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const of = (type: string, more: object = {}) => ({ type, productId: 'gems_1000', attemptId, orderId: 'ord_1', at, ...more });
   // Все шаги у игры раньше ответа buy.
   expect(atAnswer).toEqual([
-    { type: 'sheet_opened', productId: 'gems_1000', at },
+    { type: 'sheet_opened', productId: 'gems_1000', attemptId, at },
+    of('order_shown'),
     of('method_chosen', { method: 'card' }),
     of('pay_started', { method: 'card' }),
     of('link_opened', { method: 'card' }),
@@ -300,13 +303,66 @@ test('the step beacons go to the payment origin and events reach the game', asyn
     of('paid'),
     of('closed', { screen: 'success' }),
   ]);
+  expect(await page.evaluate(() => (window as unknown as { steps: unknown[] }).steps), 'the game server gets the same steps').toEqual(atAnswer);
+});
+
+test('every purchase is a new attempt', async ({ page }) => {
+  await openGame(page);
+  for (let i = 0; i < 2; i++) {
+    await buy(page);
+    await expect(page.getByRole('button', { name: /Оплатить/ })).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await result(page);
+  }
+  const steps = await page.evaluate(() => (window as unknown as { steps: { type: string; attemptId: string }[] }).steps);
+  expect(steps.map((s) => s.type)).toEqual(['sheet_opened', 'order_shown', 'closed', 'sheet_opened', 'order_shown', 'closed']);
+  const [first, second] = [steps.slice(0, 3), steps.slice(3)].map((part) => new Set(part.map((s) => s.attemptId)));
+  expect([first!.size, second!.size]).toEqual([1, 1]);
+  expect([...first!]).not.toEqual([...second!]);
+});
+
+test('an engine that brings a purchase back goes on with its attempt', async ({ page }, info) => {
+  const attemptId = '3f2b8c1e-5d47-4a90-8e6b-0c9d7a1f2e34';
+  await openSheet(page, info.testId);
+  await expect.poll(async () => (await host(page)).events.length).toBe(2);
+  const fresh = (await host(page)).events;
+  expect(fresh).toEqual([expect.objectContaining({ type: 'sheet_opened' }), expect.objectContaining({ type: 'order_shown' })]);
+  await say(page, { type: 'close' });
+  await expect.poll(async () => (await host(page)).result).toBeTruthy();
+  await say(page, { type: 'open', productId: 'gems_1000', display: PRODUCT, orderId: 'ord_1', attemptId });
+  await expect.poll(async () => (await host(page)).events.length).toBe(4);
+  expect((await host(page)).events[3]).toMatchObject({ type: 'returned', orderId: 'ord_1', attemptId });
+});
+
+test('a purchase paid while the game was dead reports the return before the payment', async ({ page }, info) => {
+  const attemptId = '3f2b8c1e-5d47-4a90-8e6b-0c9d7a1f2e34';
+  await openSheet(page, info.testId);
+  await say(page, { type: 'close' });
+  await expect.poll(async () => (await host(page)).result).toBeTruthy();
+  const before = (await host(page)).events.length;
+  await setHost(page, { state: 'delivered' });
+  await say(page, { type: 'open', productId: 'gems_1000', display: PRODUCT, orderId: 'ord_1', attemptId });
+  await expect.poll(async () => (await host(page)).events.slice(before)).toMatchObject([
+    { type: 'returned', orderId: 'ord_1', attemptId },
+    { type: 'paid', orderId: 'ord_1', attemptId },
+  ]);
+});
+
+test('an engine that kept no attempt gets a new one and no second sheet_opened', async ({ page }, info) => {
+  await openSheet(page, info.testId);
+  await say(page, { type: 'close' });
+  await expect.poll(async () => (await host(page)).result).toBeTruthy();
+  const before = (await host(page)).events.length;
+  await say(page, { type: 'open', productId: 'gems_1000', display: PRODUCT, orderId: 'ord_1' });
+  await expect.poll(async () => (await host(page)).events.length).toBe(before + 1);
+  expect((await host(page)).events.at(-1)).toMatchObject({ type: 'returned', attemptId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
 });
 
 test('a throwing onEvent and a refused beacon do not break the window', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await openGame(page);
-  await setFake(page, { payUrl: PAYMENT, eventError: true });
+  await setFake(page, { payUrl: PAYMENT, eventError: true, stepsError: true });
   await page.evaluate(() => {
     navigator.sendBeacon = () => {
       throw new Error('refused by the page policy');
@@ -315,5 +371,6 @@ test('a throwing onEvent and a refused beacon do not break the window', async ({
   await reachSuccess(page);
   expect(await result(page)).toEqual({ status: 'paid', orderId: 'ord_1' });
   expect(errors).toContain('game handler');
+  expect(errors).toContain('game server');
   expect(errors).not.toContain('refused by the page policy');
 });

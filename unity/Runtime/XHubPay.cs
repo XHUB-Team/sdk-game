@@ -51,10 +51,34 @@ namespace XHub
         }
     }
 
-    /// <summary>Настроить один раз, дальше покупать одной командой. Оба вызова из главного потока Unity, ответ в нём же.</summary>
+    public sealed class SheetEvent
+    {
+        public readonly string Type;
+        public readonly string ProductId;
+        public readonly string AttemptId;
+        public readonly string OrderId;
+        public readonly string Method;
+        public readonly string Screen;
+        public readonly long At;
+
+        public SheetEvent(string type, string productId, string attemptId, string orderId, string method, string screen, long at)
+        {
+            Type = type;
+            ProductId = productId;
+            AttemptId = attemptId;
+            OrderId = orderId;
+            Method = method;
+            Screen = screen;
+            At = at;
+        }
+    }
+
+    /// <summary>Настроить один раз, дальше покупать одной командой. Все вызовы из главного потока Unity, ответ в нём же.</summary>
     public static class XHubPay
     {
         static Func<string> playerToken;
+        static Action<SheetEvent> listener;
+        static SynchronizationContext listenerThread;
 
         /// <param name="serverUrl">Адрес сервера игры, у которого есть /orders.</param>
         /// <param name="token">Пропуск игрока. Спрашивается в главном потоке перед каждой покупкой.</param>
@@ -67,6 +91,30 @@ namespace XHub
             xhub_configure(serverUrl);
 #endif
         }
+
+        public static void OnEvent(Action<SheetEvent> heard)
+        {
+            listener = heard;
+            if (heard == null) return;
+            listenerThread = SynchronizationContext.Current;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            using (var sdk = new AndroidJavaClass("online.xhub.sdk.XHubPay")) sdk.CallStatic("onEvent", new Steps());
+#elif UNITY_IOS && !UNITY_EDITOR
+            xhub_on_event(Stepped);
+#endif
+        }
+
+        static void Hear(SheetEvent step) => listenerThread.Post(_ =>
+        {
+            try
+            {
+                listener?.Invoke(step);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+            }
+        }, null);
 
         public static void Buy(string productId, ProductDisplay display, Action<BuyResult> done)
         {
@@ -112,6 +160,17 @@ namespace XHub
         [DllImport("__Internal")]
         static extern void xhub_buy(string productId, string title, string description, string iconOrEmpty, string playerToken, Reply callback);
 
+        delegate void Step(string type, string productId, string attemptId, string orderId, string method, string screen, long at);
+
+        [DllImport("__Internal")]
+        static extern void xhub_on_event(Step callback);
+
+        static readonly Step Stepped = OnStep;
+
+        [MonoPInvokeCallback(typeof(Step))]
+        static void OnStep(string type, string productId, string attemptId, string orderId, string method, string screen, long at) =>
+            Hear(new SheetEvent(type, productId, attemptId, orderId, method, screen, at));
+
         // Ссылка на делегат живёт всё время: нативная сторона зовёт его после возврата из xhub_buy.
         static readonly Reply Answered = OnAnswer;
         /// <summary>Покупка, что ждёт ответа, и покупка внутри вызова xhub_buy: функция ответа у них одна.</summary>
@@ -138,6 +197,16 @@ namespace XHub
 
             [Preserve]
             public string get() => Current;
+        }
+
+        sealed class Steps : AndroidJavaProxy
+        {
+            public Steps() : base("online.xhub.sdk.SheetEvents") { }
+
+            [Preserve]
+            public void onEvent(AndroidJavaObject e) => Hear(new SheetEvent(
+                e.Get<string>("type"), e.Get<string>("productId"), e.Get<string>("attemptId"),
+                e.Get<string>("orderId"), e.Get<string>("method"), e.Get<string>("screen"), e.Get<long>("at")));
         }
 
         sealed class Callback : AndroidJavaProxy

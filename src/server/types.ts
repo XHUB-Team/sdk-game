@@ -32,6 +32,21 @@ export interface CreatePaymentInput {
   extra?: Record<string, unknown>;
 }
 
+export interface SheetStep {
+  type: string;
+  productId: string;
+  attemptId: string;
+  orderId?: string;
+  at: number;
+  method?: 'sbp' | 'card';
+  screen?: string;
+}
+
+export interface SheetStepsBody {
+  sentAt: number;
+  steps: SheetStep[];
+}
+
 export interface Payment {
   id: string;
   status: PaymentStatus | 'unknown';

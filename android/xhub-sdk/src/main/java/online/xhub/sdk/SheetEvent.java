@@ -4,9 +4,10 @@ import org.json.JSONObject;
 
 /** Шаг окна: что сделал игрок. Исхода здесь нет, исход это ответ buy и сервер игры. */
 public final class SheetEvent {
-    /** sheet_opened, method_chosen, pay_started, link_opened, returned, paid, closed. */
+    /** sheet_opened, order_shown, method_chosen, pay_started, link_opened, returned, paid, closed. */
     public final String type;
     public final String productId;
+    public final String attemptId;
     /** null, пока заказа нет. */
     public final String orderId;
     /** Часы телефона, мс. */
@@ -19,6 +20,7 @@ public final class SheetEvent {
     SheetEvent(JSONObject e) {
         type = e.optString("type");
         productId = e.optString("productId");
+        attemptId = e.optString("attemptId");
         orderId = e.has("orderId") ? e.optString("orderId") : null;
         at = e.optLong("at");
         method = e.has("method") ? e.optString("method") : null;

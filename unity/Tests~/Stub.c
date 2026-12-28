@@ -3,7 +3,10 @@
 
 typedef void (*Reply)(const char *status, const char *orderId, const char *reason);
 
+typedef void (*Step)(const char *type, const char *productId, const char *attemptId, const char *orderId, const char *method, const char *screen, long long at);
+
 static Reply open;
+static Step step;
 static int lost;
 static char called[1024];
 
@@ -18,6 +21,14 @@ void xhub_buy(const char *productId, const char *title, const char *description,
     if (lost) open("CLOSED", NULL, NULL);
     lost = 0;
     open = callback;
+}
+
+void xhub_on_event(Step callback) { step = callback; }
+
+int xhub_test_hears(void) { return step != NULL; }
+
+void xhub_test_step(const char *type, const char *productId, const char *attemptId, const char *orderId, const char *method, const char *screen, long long at) {
+    step(type, productId, attemptId, orderId, method, screen, at);
 }
 
 const char *xhub_test_called(void) { return called; }

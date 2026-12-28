@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { XHubError, type CreatePaymentInput, type Payment } from '@x_hub/sdk-game/server';
+import { XHubError, createXHubClient, type CreatePaymentInput, type Payment, type SheetStepsBody } from '@x_hub/sdk-game/server';
 import { createApp, type AppDeps } from '../../examples/node/server.js';
 
 const SECRET = 'whsec_test';
@@ -24,10 +24,13 @@ interface FakeXHub {
   sbpLink: string | null;
   linkFails: number;
   linkReads: string[];
+  batches: SheetStepsBody[];
+  stepsError?: Error;
   createPayment(input: CreatePaymentInput): Promise<Payment>;
   getPayment(id: string): Promise<Payment>;
   getSbpLink(id: string): Promise<string | null>;
   listPaymentMethods(): Promise<Record<string, unknown>[]>;
+  sendSheetSteps(body: SheetStepsBody, receivedAt: number): Promise<void>;
 }
 
 function fakeXHub(): FakeXHub {
@@ -41,6 +44,7 @@ function fakeXHub(): FakeXHub {
     sbpLink: null,
     linkFails: 0,
     linkReads: [],
+    batches: [],
     async createPayment(input) {
       fake.created.push(input);
       last = input;
@@ -67,6 +71,10 @@ function fakeXHub(): FakeXHub {
       if (fake.methodsError) throw fake.methodsError;
       if (!fake.methods) throw new XHubError({ kind: 'auth', status: 403, code: 'METHOD_SELECTION_DISABLED', message: 'off' });
       return fake.methods;
+    },
+    async sendSheetSteps(body) {
+      fake.batches.push(body);
+      if (fake.stepsError) throw fake.stepsError;
     },
   };
   const payment = (status: string): Payment => ({
@@ -104,6 +112,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   await Promise.all(servers.splice(0).map((s) => new Promise<void>((resolve) => (s.closeAllConnections(), s.close(() => resolve())))));
 });
 
@@ -113,7 +122,8 @@ async function call(method: string, path: string, token?: string, body?: unknown
     headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: res.status, body: await res.json() };
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
 async function player(): Promise<string> {
@@ -733,5 +743,123 @@ describe('example backend', () => {
     new Function('document', 'navigator', 'location', script)({ getElementById: () => link }, { userAgent, maxTouchPoints }, location);
     expect(location.href).toBe(expected ?? '');
     expect(link.className !== '').toBe(expected !== null);
+  });
+});
+
+describe('steps of the sheet', () => {
+  const ATTEMPT = '3f2b8c1e-5d47-4a90-8e6b-0c9d7a1f2e34';
+  const step = (type: string, more: object = {}) => ({ type, productId: 'gems_100', attemptId: ATTEMPT, at: Date.now(), ...more });
+  const send = (token: string | undefined, steps: unknown, more: object = {}) => call('POST', '/api/steps', token, { sentAt: Date.now(), steps, ...more });
+  const batches = (count: number) => vi.waitFor(() => expect(xhub.batches).toHaveLength(count), { timeout: 3_000 });
+  const quiet = () => new Promise((resolve) => setTimeout(resolve, 1_200));
+
+  beforeEach(async () => {
+    base = await listen({ now: Date.now });
+  });
+
+  it('steps of two players reach X-Hub as one batch a second later', async () => {
+    const { token, orderId } = await pendingOrder();
+    const other = await player();
+    expect(await send(token, [step('sheet_opened'), step('order_shown', { orderId })])).toEqual({ status: 204, body: null });
+    expect((await send(other, [step('sheet_opened')])).status).toBe(204);
+    expect(xhub.batches).toEqual([]);
+    await batches(1);
+    await quiet();
+    expect(xhub.batches).toHaveLength(1);
+    expect(xhub.batches[0]!.steps.map((s) => [s.type, s.orderId])).toEqual([['sheet_opened', undefined], ['order_shown', orderId], ['sheet_opened', undefined]]);
+  });
+
+  it('the next second takes the next batch', async () => {
+    const token = await player();
+    await send(token, [step('sheet_opened')]);
+    await batches(1);
+    await send(token, [step('closed', { screen: 'pick' })]);
+    await batches(2);
+    expect(xhub.batches[1]!.steps.map((s) => s.type)).toEqual(['closed']);
+  });
+
+  it('a hundred steps do not wait for the second', async () => {
+    const token = await player();
+    const fifty = Array.from({ length: 50 }, () => step('sheet_opened'));
+    await send(token, fifty.slice(0, 40));
+    await send(token, fifty);
+    expect(xhub.batches).toEqual([]);
+    await send(token, fifty);
+    expect(xhub.batches.map((b) => b.steps.length)).toEqual([100]);
+    await batches(2);
+    expect(xhub.batches[1]!.steps).toHaveLength(40);
+  });
+
+  it('phones with different clocks share a batch, X-Hub gets the moments of the server clock', async () => {
+    const calls: { url: string; body: { steps: { at: string }[] } }[] = [];
+    const api = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (d) => chunks.push(d)).on('end', () => {
+        calls.push({ url: req.url!, body: JSON.parse(Buffer.concat(chunks).toString()) });
+        res.writeHead(202, { 'content-type': 'application/json' }).end('{"accepted":2}');
+      });
+    });
+    servers.push(api);
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+    const client = createXHubClient({ apiKey: 'k', apiSecret: 's', baseUrls: [`http://127.0.0.1:${(api.address() as AddressInfo).port}/api/v1`] });
+    base = await listen({ now: Date.now, client });
+    const token = await player();
+    const now = Date.now();
+    for (const skew of [86_400_000, -3_600_000]) {
+      expect((await call('POST', '/api/steps', token, { sentAt: now + skew, steps: [step('sheet_opened', { at: now + skew - 10_000 })] })).status).toBe(204);
+    }
+    await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 3_000 });
+    expect(calls[0]!.url).toBe('/api/v1/analytics/sheet-steps');
+    expect(calls[0]!.body.steps).toHaveLength(2);
+    for (const { at } of calls[0]!.body.steps) expect(Math.abs(Date.parse(at) - (now - 10_000))).toBeLessThan(1_000);
+  });
+
+  it('an order of another player or an unknown one refuses the whole request', async () => {
+    const { orderId } = await pendingOrder();
+    const stranger = await player();
+    for (const id of [orderId, '00000000-0000-4000-8000-000000000000', '__proto__']) {
+      expect(await send(stranger, [step('sheet_opened'), step('closed', { screen: 'pick', orderId: id })])).toMatchObject({ status: 404, body: { error: 'ORDER_NOT_FOUND' } });
+    }
+    await quiet();
+    expect(xhub.batches).toEqual([]);
+  });
+
+  it('without the pass of a player nothing is taken', async () => {
+    expect((await send(undefined, [step('sheet_opened')])).status).toBe(401);
+    expect((await send('foreign', [step('sheet_opened')])).status).toBe(401);
+    await quiet();
+    expect(xhub.batches).toEqual([]);
+  });
+
+  it('a bad form is 400: one wrong step would make X-Hub refuse the batch of everyone', async () => {
+    const { token, orderId } = await pendingOrder();
+    const good = step('sheet_opened');
+    const bad: unknown[] = [
+      undefined, {}, [], Array.from({ length: 51 }, () => good),
+      [good, null], [good, 'x'], [step('jumped')], [step('constructor')], [{ ...good, type: ['paid'] }],
+      [{ ...good, attemptId: undefined }], [{ ...good, attemptId: 'attempt-1' }],
+      [{ ...good, productId: '' }], [{ ...good, productId: 'gems_gone' }],
+      [{ ...good, at: 'yesterday' }], [{ ...good, at: undefined }],
+      [step('method_chosen')], [step('method_chosen', { method: 'cash' })],
+      [step('pay_started', { method: 'sbp' })], [step('link_opened', { orderId })],
+      [step('returned')], [step('returned', { orderId: 5 })],
+      [step('closed')], [step('closed', { screen: 'moon' })],
+    ];
+    for (const steps of bad) expect(await send(token, steps), JSON.stringify(steps)).toEqual({ status: 400, body: { error: 'BAD_STEPS' } });
+    expect((await send(token, [good], { sentAt: 'now' })).status).toBe(400);
+    await quiet();
+    expect(xhub.batches).toEqual([]);
+  });
+
+  it('X-Hub refusing the steps is a line in the log: the batch is dropped, the server goes on', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    xhub.stepsError = new XHubError({ kind: 'unknown', status: 429, code: 'RATE_LIMITED', message: 'slow down' });
+    const { token, orderId } = await pendingOrder();
+    expect((await send(token, [step('sheet_opened')])).status).toBe(204);
+    await batches(1);
+    await vi.waitFor(() => expect(warned).toHaveBeenCalledWith('sheet steps are not sent: RATE_LIMITED'));
+    await quiet();
+    expect(xhub.batches).toHaveLength(1);
+    expect((await call('GET', `/api/orders/${orderId}`, token)).status).toBe(200);
   });
 });

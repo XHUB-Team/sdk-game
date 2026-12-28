@@ -116,6 +116,63 @@ describe('redirect', () => {
   });
 });
 
+describe('sendSheetSteps', () => {
+  const ATTEMPT = '3f2b8c1e-5d47-4a90-8e6b-0c9d7a1f2e34';
+  const NOW = Date.parse('2026-12-28T12:00:00.000Z');
+  const step = (type: string, at: number, more: object = {}) => ({ type, productId: 'gems', attemptId: ATTEMPT, at, ...more });
+  const sent = (calls: Call[]) => (calls[0]!.body as { steps: Record<string, unknown>[] }).steps;
+
+  it('sends the steps in the form of the API, without paid', async () => {
+    const calls = fakeFetch(json(202, { accepted: 2 }));
+    await client().sendSheetSteps(
+      {
+        sentAt: NOW,
+        steps: [step('pay_started', NOW - 3_000, { orderId: 'order-1', method: 'card' }), step('paid', NOW, { orderId: 'order-1' }), step('closed', NOW - 1_000, { screen: 'success' })],
+      },
+      NOW,
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ url: 'https://a.test/api/v1/analytics/sheet-steps', method: 'POST', headers: { 'X-Api-Key': 'xh_test_key', 'X-Api-Secret': 'secret' } });
+    expect(calls[0]!.headers).not.toHaveProperty('Idempotency-Key');
+    expect(calls[0]!.body).toEqual({
+      steps: [
+        { attempt_id: ATTEMPT, step: 'pay_started', product_id: 'gems', method: 'card', external_id: 'order-1', at: '2026-12-28T11:59:57.000Z' },
+        { attempt_id: ATTEMPT, step: 'closed', product_id: 'gems', screen: 'success', at: '2026-12-28T11:59:59.000Z' },
+      ],
+    });
+  });
+
+  it.each([
+    ['a day ahead', 86_400_000],
+    ['a year behind', -365 * 86_400_000],
+  ])('a device clock %s does not move the steps', async (_name, skew) => {
+    const calls = fakeFetch(json(202, { accepted: 1 }));
+    await client().sendSheetSteps({ sentAt: NOW + skew, steps: [step('order_shown', NOW + skew - 5_000)] }, NOW);
+    expect(sent(calls)[0]!.at).toBe('2026-12-28T11:59:55.000Z');
+  });
+
+  it.each([
+    ['later than it was sent', 60_000, '2026-12-28T12:00:00.000Z'],
+    ['two days before it was sent', -2 * 86_400_000, '2026-12-28T00:00:00.000Z'],
+  ])('a step made %s stays between 0 and 12 hours of age', async (_name, shift, at) => {
+    const calls = fakeFetch(json(202, { accepted: 1 }));
+    await client().sendSheetSteps({ sentAt: NOW, steps: [step('order_shown', NOW + shift)] }, NOW);
+    expect(sent(calls)[0]!.at).toBe(at);
+  });
+
+  it('nothing to send makes no request', async () => {
+    const calls = fakeFetch();
+    await client().sendSheetSteps({ sentAt: NOW, steps: [] }, NOW);
+    await client().sendSheetSteps({ sentAt: NOW, steps: [step('paid', NOW)] }, NOW);
+    expect(calls).toEqual([]);
+  });
+
+  it('a refusal of X-Hub is an XHubError', async () => {
+    fakeFetch(json(429, { error: { code: 'RATE_LIMITED', message: 'slow down' } }));
+    expect(await failure(client().sendSheetSteps({ sentAt: NOW, steps: [step('sheet_opened', NOW)] }, NOW))).toMatchObject({ status: 429, code: 'RATE_LIMITED' });
+  });
+});
+
 describe('createPayment', () => {
   it('sends the API fields, keys and a UUID v5 Idempotency-Key from orderId', async () => {
     const calls = fakeFetch(json(201, PAYMENT));

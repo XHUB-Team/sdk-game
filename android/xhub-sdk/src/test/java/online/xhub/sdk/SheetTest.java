@@ -32,7 +32,9 @@ import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -59,6 +61,11 @@ import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /** Покупка целиком: настоящий сервер на 127.0.0.1, вместо страницы панели её сообщения моста. */
 @RunWith(RobolectricTestRunner.class)
@@ -107,6 +114,9 @@ public class SheetTest {
     private final List<BuyResult> results = new ArrayList<>();
     private final List<String> requests = new ArrayList<>();
     private final List<Runnable> network = new ArrayList<>();
+    private final List<JSONObject> steps = new ArrayList<>();
+    private final List<String> stepPasses = new ArrayList<>();
+    private MockResponse stepsAnswer = new MockResponse().setResponseCode(204);
     private MockWebServer server;
     private String state = "new";
     private String orderId = "ord_1";
@@ -120,6 +130,7 @@ public class SheetTest {
         server.setDispatcher(new Dispatcher() {
             @Override
             public MockResponse dispatch(RecordedRequest http) {
+                if ("/steps".equals(http.getPath())) return steps(http);
                 requests.add(http.getMethod() + " " + http.getPath() + " " + http.getHeader("Authorization"));
                 return new MockResponse().setBody("{\"orderId\":\"" + orderId + "\",\"productId\":\"gems\",\"amountRub\":\"170.00\",\"state\":\"" + state + "\"}");
             }
@@ -129,6 +140,7 @@ public class SheetTest {
         Recorder.answer = null;
         missing.clear();
         SheetActivity.network = Runnable::run;
+        StepQueue.network = Runnable::run;
         Purchase.current = null;
         XHubPay.server = new GameServer("http://127.0.0.1:" + server.getPort() + "/", () -> "pass-1");
         gameScreen = Robolectric.buildActivity(Activity.class).setup();
@@ -998,7 +1010,194 @@ public class SheetTest {
         StepBeacon.send("https://127.0.0.1:1/p/x/step");
     }
 
+    // Шаги на сервер игры
+
+    private static final String ATTEMPT = "3f2b8c1e-5d47-4a90-8e6b-0c9d7a1f2e34";
+
+    @Test
+    public void stepsGoToTheGameServerWithThePassOfThePlayer() throws Exception {
+        List<SheetEvent> events = new ArrayList<>();
+        XHubPay.onEvent(events::add);
+        openSheet();
+        long before = System.currentTimeMillis();
+        say(step("sheet_opened", ""));
+        say(step("link_opened", ",\"orderId\":\"ord_1\",\"method\":\"card\""));
+        say(step("paid", ",\"orderId\":\"ord_1\""));
+        say(step("closed", ",\"orderId\":\"ord_1\",\"screen\":\"success\""));
+
+        assertEquals("[POST Bearer pass-1, POST Bearer pass-1, POST Bearer pass-1]", stepPasses.toString());
+        assertEquals("оплату знает сам сервер", "[[sheet_opened], [link_opened], [closed]]", sent().toString());
+        JSONObject opened = steps.get(1).getJSONArray("steps").getJSONObject(0);
+        assertEquals("gems", opened.getString("productId"));
+        assertEquals(ATTEMPT, opened.getString("attemptId"));
+        assertEquals("ord_1", opened.getString("orderId"));
+        assertEquals("card", opened.getString("method"));
+        assertEquals(1797980000000L, opened.getLong("at"));
+        assertEquals("success", steps.get(2).getJSONArray("steps").getJSONObject(0).getString("screen"));
+        long sentAt = steps.get(0).getLong("sentAt");
+        assertTrue(before <= sentAt && sentAt <= System.currentTimeMillis());
+        assertEquals("игра слышит и оплату", 4, events.size());
+        assertEquals(ATTEMPT, events.get(0).attemptId);
+    }
+
+    @Test
+    public void aLostStepTravelsWithTheNextOneInOrder() throws Exception {
+        openSheet();
+        for (MockResponse lost : new MockResponse[] {
+                new MockResponse().setResponseCode(500), new MockResponse().setResponseCode(429),
+                new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)}) {
+            steps.clear();
+            stepsAnswer = lost;
+            say(step("sheet_opened", ""));
+            stepsAnswer = new MockResponse().setResponseCode(204);
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(5));
+            assertEquals("без нового шага повтора нет", "[sheet_opened]", sent().get(sent().size() - 1).toString());
+            int before = sent().size();
+            say(step("order_shown", ""));
+            assertEquals("[[sheet_opened, order_shown]]", sent().subList(before, sent().size()).toString());
+            say(step("closed", ""));
+            assertEquals("[closed]", sent().get(before + 1).toString());
+        }
+    }
+
+    @Test
+    public void anOldServerWithoutStepsDropsThemAndSellsAsBefore() throws Exception {
+        for (int status : new int[] {404, 400, 500}) {
+            Purchase.current = null;
+            results.clear();
+            state = "new";
+            stepsAnswer = new MockResponse().setResponseCode(status);
+            payByCard();
+            steps.clear();
+            say(step("sheet_opened", ""));
+            say(step("order_shown", ""));
+            assertEquals(status == 500 ? "[[sheet_opened], [sheet_opened, order_shown]]" : "[[sheet_opened], [order_shown]]", sent().toString());
+            state = "paid";
+            say(request("get"));
+            say(closed("paid"));
+            assertResult(BuyResult.Status.PAID, "ord_1", null);
+        }
+    }
+
+    @Test
+    public void aHangingStepDoesNotHoldThePayment() throws Exception {
+        ExecutorService own = Executors.newSingleThreadExecutor();
+        StepQueue.network = own;
+        stepsHang = new CountDownLatch(1);
+        openSheet();
+        say(create());
+        say(step("order_shown", ""));
+        assertTrue("шаг ушёл", stepsArrived.tryAcquire(5, TimeUnit.SECONDS));
+        say(step("pay_started", ""));
+        requests.clear();
+        say("{\"v\":1,\"type\":\"request\",\"id\":2,\"action\":\"pay\",\"body\":{\"orderId\":\"ord_1\",\"method\":\"card\"}}");
+        assertEquals("[POST /orders/ord_1/pay Bearer pass-1]", requests.toString());
+        assertTrue(lastScript(), lastScript().contains("\"type\":\"reply\""));
+        assertEquals("второй запрос шагов ждёт первый", 1, sent().size());
+
+        stepsHang.countDown();
+        own.shutdown();
+        assertTrue(own.awaitTermination(5, TimeUnit.SECONDS));
+        assertEquals("[[order_shown], [pay_started]]", sent().toString());
+    }
+
+    @Test
+    public void theQueueOfStepsIsNotTheOneOfOrders() throws Exception {
+        SheetActivity.network = network::add;
+        openSheet();
+        say(step("sheet_opened", ""));
+        assertEquals("[[sheet_opened]]", sent().toString());
+        assertTrue(network.isEmpty());
+    }
+
+    @Test
+    public void stepsMadeInOneGoShareTheRequestAndNoneIsAskedTwice() throws Exception {
+        StepQueue.network = network::add;
+        openSheet();
+        for (int i = 0; i < 60; i++) say(step("method_chosen", ",\"method\":\"sbp\""));
+        for (Runnable task : network) task.run();
+        assertEquals(2, sent().size());
+        assertEquals(50, sent().get(0).size());
+        assertEquals(10, sent().get(1).size());
+    }
+
+    @Test
+    public void theAttemptOutlivesTheProcess() throws Exception {
+        payByCard();
+        say(step("sheet_opened", ""));
+        Bundle saved = new Bundle();
+        sheet.pause().stop().saveInstanceState(saved);
+        Purchase.current = null;
+        XHubPay.server = null;
+        steps.clear();
+        stepPasses.clear();
+
+        sheet = Robolectric.buildActivity(SheetActivity.class).create(saved).start().restoreInstanceState(saved).resume().visible();
+        loadPage();
+        assertTrue(lastScript(), lastScript().contains("\"attemptId\":\"" + ATTEMPT + "\""));
+        say(step("returned", ",\"orderId\":\"ord_1\""));
+        assertEquals("[[returned]]", sent().toString());
+        assertEquals("[POST Bearer pass-1]", stepPasses.toString());
+    }
+
+    @Test
+    public void theSheetBroughtBackByTheIconKeepsTheAttempt() throws Exception {
+        payByCard();
+        say(step("sheet_opened", ""));
+        returnThroughTheIcon();
+        reopenSheet();
+        assertTrue(lastScript(), lastScript().contains("\"attemptId\":\"" + ATTEMPT + "\""));
+    }
+
+    @Test
+    public void aPurchaseSavedWithoutAnAttemptTakesTheOneOfTheSheet() throws Exception {
+        payByCard();
+        Bundle saved = new Bundle();
+        sheet.pause().stop().saveInstanceState(saved);
+        saved.remove("attemptId");
+        Purchase.current = null;
+
+        sheet = Robolectric.buildActivity(SheetActivity.class).create(saved).start().restoreInstanceState(saved).resume().visible();
+        loadPage();
+        assertTrue(lastScript(), lastScript().contains("\"orderId\":\"ord_1\""));
+        assertFalse(lastScript(), lastScript().contains("attemptId"));
+        say(step("returned", ",\"orderId\":\"ord_1\""));
+        assertEquals(ATTEMPT, Purchase.current.attemptId);
+        state = "paid";
+        say(request("get"));
+        assertTrue(lastScript(), lastScript().contains("\"state\":\"paid\""));
+    }
+
     // Помощники
+
+    private final Semaphore stepsArrived = new Semaphore(0);
+    private CountDownLatch stepsHang = new CountDownLatch(0);
+
+    private MockResponse steps(RecordedRequest http) {
+        try {
+            steps.add(new JSONObject(http.getBody().readUtf8()));
+            stepPasses.add(http.getMethod() + " " + http.getHeader("Authorization"));
+            stepsArrived.release();
+            stepsHang.await();
+            return stepsAnswer;
+        } catch (JSONException | InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private List<List<String>> sent() throws JSONException {
+        List<List<String>> all = new ArrayList<>();
+        for (JSONObject body : steps) {
+            List<String> types = new ArrayList<>();
+            for (int i = 0; i < body.getJSONArray("steps").length(); i++) types.add(body.getJSONArray("steps").getJSONObject(i).getString("type"));
+            all.add(types);
+        }
+        return all;
+    }
+
+    private static String step(String type, String more) {
+        return "{\"v\":1,\"type\":\"event\",\"event\":{\"type\":\"" + type + "\",\"productId\":\"gems\",\"attemptId\":\"" + ATTEMPT + "\",\"at\":1797980000000" + more + "}}";
+    }
 
     private static void installBrowser(String pkg) {
         ShadowPackageManager pm = shadowOf(RuntimeEnvironment.getApplication().getPackageManager());

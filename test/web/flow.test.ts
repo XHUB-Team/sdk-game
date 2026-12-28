@@ -11,7 +11,7 @@ const TBANK: Bank = { id: 'b002', name: 'Т-Банк', short: 'Т-Банк', sch
 const inBank = (bank: Bank): string => `${bank.schema}://qr.nspk.ru/AS1?type=02&sum=17000&cur=RUB`;
 
 function setup(
-  over: { pay?: Partial<OrderView> | Error; tab?: boolean; create?: Error; created?: Partial<OrderView>; polled?: Partial<OrderView>; payGate?: Promise<void>; skewMs?: number; getGate?: (call: number) => Promise<void> | undefined; payLater?: Partial<OrderView>; orderId?: string; createdLater?: Partial<OrderView>; banks?: boolean; lastBank?: Bank } = {},
+  over: { pay?: Partial<OrderView> | Error; tab?: boolean; create?: Error; created?: Partial<OrderView>; polled?: Partial<OrderView>; payGate?: Promise<void>; skewMs?: number; getGate?: (call: number) => Promise<void> | undefined; payLater?: Partial<OrderView>; orderId?: string; attemptId?: string; createFails?: number; createdLater?: Partial<OrderView>; banks?: boolean; lastBank?: Bank } = {},
 ) {
   const calls = { get: 0, created: 0, paid_calls: 0, opened: [] as string[], tabClosed: 0, paid: [] as string[], events: [] as object[] };
   let state: OrderView['state'] = 'payment_pending';
@@ -19,6 +19,10 @@ function setup(
   const backend: GameBackend = {
     createOrder: vi.fn(async () => {
       if (over.create) throw over.create;
+      if (over.createFails) {
+        over.createFails--;
+        throw new BackendError('NETWORK');
+      }
       const again = calls.created++ > 0 && over.createdLater;
       return { ...ORDER, orderId: `ord_${calls.created}`, ...(again || over.created) };
     }),
@@ -41,6 +45,7 @@ function setup(
     backend,
     productId: 'gems_100',
     orderId: over.orderId,
+    attemptId: over.attemptId,
     banks: over.banks ? { last: () => bank, remember: (next) => (bank = next) } : undefined,
     isAllowedUrl: (url) => isAllowedPaymentUrl(url),
     openTab: () => (over.tab === false ? null : tab),
@@ -1074,6 +1079,7 @@ describe('steps of the window', () => {
     flow.stop();
     expect(calls.events).toEqual([
       { type: 'sheet_opened' },
+      { type: 'order_shown', orderId: 'ord_1' },
       { type: 'method_chosen', orderId: 'ord_1', method: 'card' },
       { type: 'pay_started', orderId: 'ord_1', method: 'card' },
       { type: 'link_opened', orderId: 'ord_1', method: 'card' },
@@ -1092,7 +1098,7 @@ describe('steps of the window', () => {
     flow.reopen();
     flow.resume();
     flow.resume();
-    expect(types(calls.events)).toEqual(['sheet_opened', 'pay_started', 'link_opened', 'returned', 'link_opened', 'returned']);
+    expect(types(calls.events)).toEqual(['sheet_opened', 'order_shown', 'pay_started', 'link_opened', 'returned', 'link_opened', 'returned']);
   });
 
   it('closing during opening reports closed on opening', async () => {
@@ -1107,13 +1113,28 @@ describe('steps of the window', () => {
     const { flow, calls } = setup({ orderId: 'ord_1' });
     await vi.advanceTimersByTimeAsync(0);
     flow.resume();
-    expect(types(calls.events)).toEqual(['sheet_opened', 'returned']);
+    expect(types(calls.events)).toEqual(['returned']);
+  });
+
+  it.each([
+    ['paid', ['returned', 'paid', 'closed']],
+    ['delivered', ['returned', 'paid', 'closed']],
+    ['closed', ['returned', 'closed']],
+    ['refunded', ['returned', 'closed']],
+  ] as const)('an order that became %s while the game was dead still reports the return first', async (state, steps) => {
+    const { flow, calls } = setup({ orderId: 'ord_1', attemptId: 'attempt-1', polled: { state } });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    flow.stop();
+    expect(types(calls.events)).toEqual(steps);
+    expect(calls.events[0]).toEqual({ type: 'returned', orderId: 'ord_1' });
   });
 
   it('a restored order without a payment reports no return', async () => {
     const { calls } = setup({ orderId: 'ord_1', polled: { state: 'new' } });
     await vi.advanceTimersByTimeAsync(0);
-    expect(types(calls.events)).toEqual(['sheet_opened']);
+    expect(types(calls.events)).toEqual([]);
   });
 
   it('closed is the last step even when the order is read after it', async () => {
@@ -1123,6 +1144,51 @@ describe('steps of the window', () => {
     flow.stop();
     release();
     await vi.advanceTimersByTimeAsync(0);
-    expect(types(calls.events)).toEqual(['sheet_opened', 'closed']);
+    expect(types(calls.events)).toEqual(['closed']);
+  });
+
+  it('an order without a method is never shown', async () => {
+    const { flow, calls } = setup({ created: { methods: [] } });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.stop();
+    expect(calls.events).toEqual([{ type: 'sheet_opened' }, { type: 'closed', orderId: 'ord_1', screen: 'unavailable' }]);
+  });
+
+  it('a new price is not a second order_shown, and the payment starts with the new order', async () => {
+    const { flow, calls } = setup({ createdLater: { amountRub: '190.00' } });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    flow.back();
+    flow.setMethod('card');
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view).toMatchObject({ screen: 'pick', amountRub: '190.00' });
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(types(calls.events).filter((type) => type === 'order_shown')).toHaveLength(1);
+    expect(calls.events.at(-2)).toEqual({ type: 'pay_started', orderId: 'ord_2', method: 'card' });
+  });
+
+  it('retry after a lost connection shows the order once', async () => {
+    const { flow, calls } = setup({ createFails: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('offline');
+    flow.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(types(calls.events)).toEqual(['sheet_opened', 'order_shown']);
+  });
+
+  it('a sheet brought back before it had an order goes on with the attempt', async () => {
+    const { calls } = setup({ attemptId: 'attempt-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(types(calls.events)).toEqual(['order_shown']);
+  });
+
+  it('a sheet brought back with its order and attempt reports only the return', async () => {
+    const { flow, calls } = setup({ orderId: 'ord_1', attemptId: 'attempt-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.resume();
+    expect(types(calls.events)).toEqual(['returned']);
   });
 });

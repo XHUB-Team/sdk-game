@@ -17,6 +17,8 @@ export {
   type PaymentMethod,
   type PaymentStatus,
   type Refund,
+  type SheetStep,
+  type SheetStepsBody,
 } from './types.js';
 export { verifyWebhook, type VerifyWebhookInput, type VerifiedWebhook } from './webhook.js';
 export { checkOrderPayment, orderVerdict, type OrderVerdict, type Verdict } from './verdict.js';

@@ -5,6 +5,7 @@ final class Purchase {
     let productId: String
     let display: Display
     let completion: (BuyResult) -> Void
+    let steps: StepQueue
 
     private(set) var orderId: String?
     /// Состояние заказа из последнего ответа сервера игры: только по нему решается итог.
@@ -17,6 +18,7 @@ final class Purchase {
         self.productId = productId
         self.display = display
         self.completion = completion
+        steps = StepQueue(server: server)
     }
 
     /// Сервер игры ответил заказом. Запоздалое чтение прежнего заказа место нового не занимает.

@@ -176,8 +176,10 @@ public final class SheetActivity extends Activity implements PagePanel.Host {
         }
     }
 
-    /** Шаг окна: игре и в воронку X-Hub. Ошибка игры или сети покупку не трогает. */
+    /** Шаг окна: серверу игры, игре и в воронку X-Hub. Ошибка игры или сети покупку не трогает. */
     private void report(JSONObject event, String step) {
+        if (purchase.attemptId == null && event.has("attemptId")) purchase.attemptId = event.optString("attemptId");
+        purchase.steps.add(event);
         SheetEvents listener = XHubPay.events;
         if (listener != null) {
             try {

@@ -12,10 +12,11 @@ final class BridgeTests: XCTestCase {
     }
 
     func testReadsTheStepOfTheSheet() {
-        let message = #"{"v":1,"type":"event","event":{"type":"link_opened","productId":"gems","orderId":"o1","at":1797980000000,"method":"card"},"step":"https://pay.x-hub.online/s"}"#
+        let message = #"{"v":1,"type":"event","event":{"type":"link_opened","productId":"gems","attemptId":"a1","orderId":"o1","at":1797980000000,"method":"card"},"step":"https://pay.x-hub.online/s"}"#
         guard case let .event(event, step) = Bridge.parse(message) else { return XCTFail("не разобрано") }
         XCTAssertEqual(event.type, "link_opened")
         XCTAssertEqual(event.productId, "gems")
+        XCTAssertEqual(event.attemptId, "a1")
         XCTAssertEqual(event.orderId, "o1")
         XCTAssertEqual(event.at, 1_797_980_000_000)
         XCTAssertEqual(event.method, "card")
@@ -27,6 +28,17 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(closed.screen, "banks")
         XCTAssertNil(closed.orderId)
         XCTAssertNil(none)
+    }
+
+    func testAStepGoesToTheGameServerAsTheSheetSentIt() {
+        for event in [
+            #"{"type":"sheet_opened","productId":"gems","attemptId":"a1","at":1797980000000}"#,
+            #"{"type":"link_opened","productId":"gems","attemptId":"a1","orderId":"o1","at":1797980000000,"method":"card"}"#,
+            #"{"type":"closed","productId":"gems","attemptId":"a1","orderId":"o1","at":1797980000000,"screen":"banks-all"}"#,
+        ] {
+            guard case let .event(parsed, _) = Bridge.parse(#"{"v":1,"type":"event","event":"# + event + "}") else { return XCTFail(event) }
+            XCTAssertEqual(parsed.fields as NSDictionary, object(event) as NSDictionary)
+        }
     }
 
     func testDropsForeignShapes() {

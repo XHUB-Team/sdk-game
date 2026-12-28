@@ -16,7 +16,7 @@ const PAGE = `<!doctype html>
 <div id="game" style="height:100vh;display:grid;place-items:center;color:#9ab">game</div>
 <script type="module">
 import * as sdk from '/sdk.js';
-const fake = (window.fake = { state: 'payment_pending', payUrl: '${PAY_URL}', methods: undefined, expiresAt: undefined, serverTime: undefined, createError: null, payError: null, delay: 60, createCalls: 0, paidWith: undefined, eventError: false });
+const fake = (window.fake = { state: 'payment_pending', payUrl: '${PAY_URL}', methods: undefined, expiresAt: undefined, serverTime: undefined, createError: null, payError: null, delay: 60, createCalls: 0, paidWith: undefined, eventError: false, stepsError: false });
 const order = { orderId: 'ord_1', productId: 'gems_1000', amountRub: '1490.00', state: 'new' };
 const later = () => new Promise((r) => setTimeout(r, fake.delay));
 const backend = {
@@ -35,6 +35,10 @@ const backend = {
   async getOrder() {
     await later();
     return { ...order, state: fake.state };
+  },
+  steps(e) {
+    (window.steps ||= []).push(e);
+    if (fake.stepsError) throw new Error('game server');
   },
 };
 const q = new URLSearchParams(location.search);
@@ -95,7 +99,7 @@ export async function openSheet(page: Page, testId: string, patch: (html: string
   await page.addInitScript((sbpLink) => {
     type Request = { type: string; id: number; action: string; url: string };
     const order = { orderId: 'ord_1', productId: 'gems_1000', amountRub: '1490.00', state: 'new' };
-    const host = { state: 'payment_pending', sbpLink, delay: 60, opened: [] as string[], asked: [] as string[], result: undefined as unknown };
+    const host = { state: 'payment_pending', sbpLink, delay: 60, opened: [] as string[], asked: [] as string[], result: undefined as unknown, events: [] as object[] };
     const w = window as unknown as { host: typeof host; XHubHost: unknown; XHubSheet: { deliver(m: object): void } };
     w.host = host;
     const reply = ({ id, action }: Request): void => {
@@ -106,9 +110,10 @@ export async function openSheet(page: Page, testId: string, patch: (html: string
     };
     w.XHubHost = {
       post(json: string) {
-        const m = JSON.parse(json) as Request & { result?: unknown };
+        const m = JSON.parse(json) as Request & { result?: unknown; event: object };
         if (m.type === 'request') reply(m);
         if (m.type === 'open_url') host.opened.push(m.url);
+        if (m.type === 'event') host.events.push(m.event);
         if (m.type === 'closed') host.result = m.result;
       },
     };
@@ -122,8 +127,8 @@ export async function say(page: Page, message: object): Promise<void> {
   await page.evaluate((m) => (window as unknown as { XHubSheet: { deliver(m: object): void } }).XHubSheet.deliver({ v: 1, ...m }), message);
 }
 
-export function host(page: Page): Promise<{ opened: string[]; asked: string[]; result?: unknown }> {
-  return page.evaluate(() => (window as unknown as { host: { opened: string[]; asked: string[]; result?: unknown } }).host);
+export function host(page: Page): Promise<{ opened: string[]; asked: string[]; events: object[]; result?: unknown }> {
+  return page.evaluate(() => (window as unknown as { host: { opened: string[]; asked: string[]; events: object[]; result?: unknown } }).host);
 }
 
 export async function setHost(page: Page, values: object): Promise<void> {

@@ -95,6 +95,7 @@ test('a host gets event messages before closed', async ({ page }) => {
   const messages = (await posted(page)) as Message[];
   expect(messages.map((m) => (m.type === 'event' ? [m.event?.type, m.step] : [m.type]))).toEqual([
     ['sheet_opened', undefined],
+    ['order_shown', undefined],
     ['pay_started', undefined],
     ['open_url'],
     ['link_opened', `${payment}/step?s=sdk&e=link_opened`],

@@ -20,7 +20,9 @@ final class Purchase implements PagePanel.Host {
     final String productId;
     final Display display;
     private final Callback callback;
+    final StepQueue steps;
 
+    String attemptId;
     String orderId;
     /** Состояние заказа из последнего ответа сервера игры: только по нему решается итог. */
     String state;
@@ -38,6 +40,7 @@ final class Purchase implements PagePanel.Host {
         this.productId = productId;
         this.display = display;
         this.callback = callback;
+        this.steps = new StepQueue(server);
     }
 
     /** Сервер игры ответил заказом. Запоздалое чтение прежнего заказа место нового не занимает. */
@@ -155,6 +158,7 @@ final class Purchase implements PagePanel.Host {
         // Большая data-картинка не помещается в снимок активности: сохраняется только https или до 64 КБ.
         String icon = display.icon;
         if (icon != null && (icon.startsWith("https://") || icon.length() <= 64 * 1024)) out.putString("icon", icon);
+        out.putString("attemptId", attemptId);
         out.putString("orderId", orderId);
         out.putString("state", state);
         out.putString("pageUrl", pageUrl);
@@ -167,6 +171,7 @@ final class Purchase implements PagePanel.Host {
         GameServer server = new GameServer(saved.getString("server"), () -> token);
         Display display = new Display(saved.getString("title"), saved.getString("description"), saved.getString("icon"));
         Purchase p = new Purchase(server, saved.getString("productId"), display, null);
+        p.attemptId = saved.getString("attemptId");
         p.orderId = saved.getString("orderId");
         p.state = saved.getString("state");
         p.pageUrl = saved.getString("pageUrl");

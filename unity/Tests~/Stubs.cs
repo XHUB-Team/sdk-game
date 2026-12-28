@@ -4,7 +4,7 @@ using System.Collections.Generic;
 
 namespace UnityEngine
 {
-    public static class Debug { public static void Log(object message) => Console.WriteLine(message); }
+    public static class Debug { public static void Log(object message) => Console.WriteLine(message); public static void LogException(Exception e) => Console.WriteLine(e.Message); }
     public class MonoBehaviour { }
     // Свой Display есть и в настоящем движке: игра подключает UnityEngine и XHub вместе, имена не должны сталкиваться.
     public sealed class Display { }

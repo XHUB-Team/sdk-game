@@ -112,6 +112,7 @@ Client options: `apiKey`, `apiSecret`, `baseUrls` (default `DEFAULT_BASE_URLS`: 
 | `getRefund(id)` | `GET /refunds/:id` | the only place with `remaining_rub` |
 | `listRefunds(query)` | `GET /refunds` | `page`, `perPage`, `status`, `paymentId`, `externalId` |
 | `cancelRefund(id)` | `POST /refunds/:id/cancel` | while the request is not taken into work, else `409 CANNOT_CANCEL` |
+| `sendSheetSteps(body, receivedAt)` | `POST /analytics/sheet-steps` | the steps of the sheet from your `POST /steps`, see [Steps of the sheet](#steps-of-the-sheet); 1 to 100 steps a call |
 | `expireSandboxPayment(id)` | `POST /sandbox/payments/:id/expire` | sandbox only: moves a pending payment to `expired` |
 
 `verifyWebhook({ rawBody, headers, secret, now? })` checks `X-Webhook-Signature = sha256=hex(HMAC-SHA256(secret, timestamp + "." + rawBody))` and that the timestamp is no further than 5 minutes from now either way; header names are matched without regard to case. It returns `{ webhookId, event, paymentId }`. `webhookId` is the same on every redelivery of one event: use it to drop repeats. `paymentId` is `null` for events without a payment. The event body is not a payment status: read the payment before you deliver anything.
@@ -146,7 +147,7 @@ The sheet shows the price from your order, not from the game. "Pay" opens the X-
 
 Leaving the sheet means leaving the purchase: every `buy` takes a new order and starts with the usual choice, the sheet never leads back into an old payment. The old payment expires by itself; if the player pays it after all, your backend delivers that order once, like any other. While the sheet is open, "Another bank or method" leads from the waiting screen back to the choice, and the payment is still watched. Another method takes a new order; before that the sheet reads the former one once, and if it is paid, shows "Paid" instead.
 
-`onEvent` of `mountXHubSheet` hears the steps of the sheet: `sheet_opened`, `method_chosen`, `pay_started`, `link_opened`, `returned`, `paid`, `closed` (with `screen`), each with `productId`, `orderId` when there is one and `at` in ms; `method_chosen`, `pay_started` and `link_opened` also carry `method`. The steps of an SBP payment also reach X-Hub for the payment window analytics; if the payment link is a bare bank link, give its X-Hub id as `paymentId` of the order. A bridge host may ignore the `event` message.
+`onEvent` of `mountXHubSheet` hears the steps of the sheet: `sheet_opened`, `order_shown` (the player sees the price and the methods, once per sheet), `method_chosen`, `pay_started`, `link_opened`, `returned`, `paid`, `closed` (with `screen`), each with `productId`, `attemptId`, `orderId` when there is one and `at` in ms; `method_chosen`, `pay_started` and `link_opened` also carry `method`. The steps of an SBP payment also reach X-Hub for the payment window analytics; if the payment link is a bare bank link, give its X-Hub id as `paymentId` of the order. `attemptId` is one tap on "Buy": all steps of one `buy` share it. The first method is chosen already, so `method_chosen` comes only when the player taps a method. The same steps go to your backend, see [Steps of the sheet](#steps-of-the-sheet). A bridge host may ignore the `event` message.
 
 The sheet polls your backend every 2 s for the first 2 minutes, then every 5 s, and at once when the game tab is visible again: then every second for 30 s. While an answer is on its way it does not ask again; if the player comes back to the game and the answer is 10 s late, it asks anew. Before it gives up it asks the order once more, so a payment made while the game was in the background still counts. If the order comes back `closed` the sheet shows "not paid" but keeps polling until the deadline, and a payment that arrives in that time turns the screen to "paid". It stops asking 60 s after `expiresAt` (16 minutes without it); the answer is then `{ status: 'pending' }`, and a `closed` order with an expired link answers `pending` too. A payment can still arrive after that: check the player's open orders on your backend at the next game start or shop visit.
 
@@ -171,6 +172,7 @@ const backend: GameBackend = {
 | `POST {baseUrl}/orders` `{ "productId": "gems_100" }` | order |
 | `POST {baseUrl}/orders/:orderId/pay` `{ "method": "sbp" }` | order with `paymentUrl` and `expiresAt` |
 | `GET {baseUrl}/orders/:orderId` | order |
+| `POST {baseUrl}/steps` `{ "sentAt": 1798459200000, "steps": [...] }` | 204, optional: see [Steps of the sheet](#steps-of-the-sheet) |
 
 Every request carries `Authorization: Bearer <token>` from `getToken`. `method` is `sbp` or `card`. Each call has 20 s in total, the token refresh included; after that the sheet counts it as no connection.
 
@@ -216,6 +218,28 @@ A refusal is any non-2xx answer with `{ "error": "<CODE>", "message": "..." }`:
 
 The sheet stores nothing about orders. On `GET /orders/:orderId` answer 404 to an order of another player: the sheet takes a 404 on `GET` as a closed order.
 
+### Steps of the sheet
+
+`httpGameBackend` and the Android and iOS libraries send every step except `paid` to `POST {baseUrl}/steps`, so that X-Hub can show you the way from "Buy" to paid. The request goes in a queue of its own and nobody waits for it: without `/steps`, or when it fails, the purchase goes on as before.
+
+```json
+{ "sentAt": 1798459200000,
+  "steps": [{ "type": "pay_started", "productId": "gems_100", "attemptId": "3f2b8c1e-5d47-4a90-8e6b-0c9d7a1f2e34",
+              "orderId": "...", "at": 1798459199000, "method": "card" }] }
+```
+
+`steps` has 1 to 50 steps in order, each as in `onEvent`. `at` and `sentAt` are the clock of the device: `sendSheetSteps` corrects it by the moment you received the request. Without an answer, on 429 and on 5xx the steps stay in memory and go with the next step, there is no timer; any other 4xx drops them. The last step of a closed sheet can be lost.
+
+On your backend:
+
+- take the request only with the player token, and answer 404 when any `orderId` in it is not an order of this player;
+- check the form and answer 400: X-Hub refuses the whole batch for one wrong step;
+- answer 204 at once, then send to X-Hub: `sendSheetSteps(body, receivedAt)`. Better one batch a second for all players than a request per step;
+- create the payment with the same `orderId` (`createPayment` sends it as `external_id`): by it X-Hub finds that the attempt was paid;
+- a failure of X-Hub is a line in your log, never an error for the player.
+
+The example does exactly this (`stepsOf` and `stepBatches` in [examples/node](examples/node/server.ts)). Your own `GameBackend` may have an optional `steps(event)`: it is called with every step, `paid` included, and its answer is not awaited.
+
 ## Game engines: the WebView bridge
 
 A native Android or iOS game or Unity does not need the bridge: see [android](android/README.md), [ios](ios/README.md) and [unity](unity/README.md).
@@ -228,7 +252,7 @@ Engine to sheet, `window.XHubSheet.deliver(msg)`:
 
 | Message | Meaning |
 |---|---|
-| `{ v: 1, type: 'open', productId, display: { title, description, icon? }, orderId? }` | open the sheet. With `orderId` the sheet continues that order instead of creating a new one: for an engine that was killed while the player was at the bank |
+| `{ v: 1, type: 'open', productId, display: { title, description, icon? }, orderId?, attemptId? }` | open the sheet. With `orderId` the sheet continues that order instead of creating a new one: for an engine that was killed while the player was at the bank. Give it the `attemptId` of the first `event` of that purchase too, then the steps go on as the same attempt |
 | `{ v: 1, type: 'reply', id, ok, status, body }` | answer to a `request`, within 20 s of it (later replies are dropped and the sheet already shows "no connection"; keep the engine's own HTTP timeout below that). `body` is the order, or `{ error, message }` when `ok` is false, or `null` with no answer. `status` is the HTTP status of your backend: send it, a 401 or 403 then means a bad session whatever the body says. Without `status` only `{ "error": "UNAUTHORIZED" }` does. `ok: true` with a body that is not an order counts as no connection |
 | `{ v: 1, type: 'resume' }` | the player is back, in the game or from the bank page: the sheet asks at once and every second for 30 s |
 | `{ v: 1, type: 'back' }` | the system Back: one step back on the bank screens, otherwise the sheet closes |
@@ -242,7 +266,7 @@ Sheet to engine, `window.XHubHost.post(JSON.stringify(msg))`:
 | `{ v: 1, type: 'request', id, action: 'create' \| 'pay' \| 'get', body }` | call your backend (`body`: `productId`, or `orderId` and `method`) and `reply` with the same `id` |
 | `{ v: 1, type: 'open_url', url }` | open the payment page in the system browser. The sheet has already checked the host (built-in list and your `extraOrigins`), so no check is needed here; a second one must use the same list or it blocks your own `extraOrigins` |
 | `{ v: 1, type: 'paid', orderId }` | your backend saw the order paid |
-| `{ v: 1, type: 'event', event, step? }` | a step of the sheet, `event` as in `onEvent`. `step` is set when the sheet reports the step to X-Hub; the page sends it itself, so the engine may ignore the message |
+| `{ v: 1, type: 'event', event, step? }` | a step of the sheet, `event` as in `onEvent`. `step` is set when the sheet reports the step to X-Hub; the page sends it itself, so the engine may ignore the message. For the steps in X-Hub send `event` to `POST /steps` of your backend yourself, with the player token |
 | `{ v: 1, type: 'closed', result }` | the sheet closed with this `BuyResult`; also the answer to an `open` after `destroy()`: `{ status: 'failed', reason: 'NOT_MOUNTED' }` |
 
 A Unity WebGL sketch is in [examples/unity](examples/unity/README.md).

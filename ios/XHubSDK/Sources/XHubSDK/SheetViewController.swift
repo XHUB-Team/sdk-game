@@ -151,6 +151,7 @@ final class SheetViewController: UIViewController, WKScriptMessageHandler, WKNav
         case let .openURL(url):
             openPage(url)
         case let .event(event, step):
+            purchase.steps.add(event)
             XHubPay.events?(event)
             if let step, StepBeacon.allowed(step) { StepBeacon.send(step) }
         case let .closed(result):

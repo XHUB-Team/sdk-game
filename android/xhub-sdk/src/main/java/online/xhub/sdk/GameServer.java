@@ -2,6 +2,7 @@ package online.xhub.sdk;
 
 import android.net.Uri;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -12,8 +13,10 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.Callable;
 
-/** Сервер игры: три ручки заказа, те же, что у веб-панели. Зовётся в фоновом потоке. */
+/** Сервер игры: три ручки заказа и шаги панели, те же, что у веб-панели. Зовётся в фоновом потоке. */
 final class GameServer {
     /** Чтение заказа обязано уложиться в 10 секунд от возврата игрока до экрана успеха, поэтому зависшее соединение бросаем рано. */
     private static final int GET_TIMEOUT_MS = 4_000;
@@ -55,9 +58,9 @@ final class GameServer {
             String order = "/orders/" + Uri.encode(body.optString("orderId"));
             switch (action) {
                 case "create":
-                    return send("POST", "/orders", new JSONObject().put("productId", body.optString("productId")));
+                    return send("POST", "/orders", () -> new JSONObject().put("productId", body.optString("productId")));
                 case "pay":
-                    return send("POST", order + "/pay", new JSONObject().put("method", body.optString("method")));
+                    return send("POST", order + "/pay", () -> new JSONObject().put("method", body.optString("method")));
                 default:
                     return send("GET", order, null);
             }
@@ -66,7 +69,15 @@ final class GameServer {
         }
     }
 
-    private Reply send(String method, String path, JSONObject body) throws Exception {
+    int steps(List<JSONObject> steps) {
+        try {
+            return send("POST", "/steps", () -> new JSONObject().put("sentAt", System.currentTimeMillis()).put("steps", new JSONArray(steps))).status;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private Reply send(String method, String path, Callable<JSONObject> body) throws Exception {
         String pass = token.get();
         if (pass == null) return new Reply(401, null);
         lastToken = pass;
@@ -80,7 +91,7 @@ final class GameServer {
             c.setUseCaches(false);
             c.setRequestProperty("Authorization", "Bearer " + pass);
             if (body != null) {
-                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                byte[] bytes = body.call().toString().getBytes(StandardCharsets.UTF_8);
                 c.setDoOutput(true);
                 c.setRequestProperty("Content-Type", "application/json");
                 c.setFixedLengthStreamingMode(bytes.length);

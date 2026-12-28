@@ -23,7 +23,7 @@ XHubPay.configure("https://game.example.com/api", () -> session.token());
 XHubPay.buy(activity, "gems_100", new Display("100 gems", "A small pouch"), result -> refreshInventory());
 ```
 
-`configure` takes the `https` address of your game server. `new Display("100 gems", "A small pouch", icon)` adds a product image (`https` or `data:image/png|jpeg|webp;base64`, up to 1 MB). `XHubPay.onEvent(e -> ...)` hears the steps of the sheet (`e.type`, `e.orderId`, `e.screen`) on the main thread.
+`configure` takes the `https` address of your game server. `new Display("100 gems", "A small pouch", icon)` adds a product image (`https` or `data:image/png|jpeg|webp;base64`, up to 1 MB). `XHubPay.onEvent(e -> ...)` hears the steps of the sheet (`e.type`, `e.attemptId`, `e.orderId`, `e.screen`) on the main thread.
 
 | `result.status` | Meaning |
 |---|---|
@@ -48,6 +48,7 @@ The three order endpoints from the [package README](../README.md#your-backend-fo
 
 - `sbpLink` in the order of an SBP payment, so that the bank opens at once;
 - answer 404 to an order of another player;
+- optional `POST /steps`: the library sends the steps of the sheet there by itself ([how](../README.md#steps-of-the-sheet)). Without it the purchase works the same;
 - pass an address on the same host that ends with `/return` as `successUrl`. The sheet catches the address itself. A bank that returns the player through a browser opens the page at that address, so it must open the game: copy [examples/node/return.html](../examples/node/return.html) and put your application id into it. The same page opens an [iOS](../ios/README.md) game by `xhub-game://return`.
 
 ## Build it yourself and try

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bridgeGameBackend, httpGameBackend } from '../../src/web/backend.js';
-import { BackendError } from '../../src/web/types.js';
+import { BackendError, type SheetEvent } from '../../src/web/types.js';
 
 const ORDER = { orderId: 'ord/1', productId: 'gems_100', amountRub: '170.00', state: 'new' };
 
@@ -118,7 +118,146 @@ describe('httpGameBackend', () => {
   });
 });
 
+describe('steps of the sheet', () => {
+  type Answer = number | 'lost' | Promise<Response>;
+  const step = (type: SheetEvent['type'], over: Partial<SheetEvent> = {}): SheetEvent => ({ type, productId: 'gems_100', attemptId: 'attempt-1', at: 1_000, ...over });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  function server(...answers: Answer[]) {
+    const seen: { url: string; init: RequestInit; types: string[]; body: { sentAt: number; steps: SheetEvent[] } }[] = [];
+    const orders: string[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (!url.endsWith('/steps')) {
+        orders.push(url);
+        return new Response(JSON.stringify(ORDER), { status: 200 });
+      }
+      const body = JSON.parse(String(init.body));
+      seen.push({ url, init, body, types: body.steps.map((s: SheetEvent) => s.type) });
+      const answer = answers.shift() ?? 204;
+      if (answer === 'lost') throw new TypeError('offline');
+      return typeof answer === 'number' ? new Response(null, { status: answer }) : answer;
+    });
+    const backend = httpGameBackend({ baseUrl: 'https://g.test/api/', getToken: async () => 'tok' });
+    return { backend, seen, orders };
+  }
+
+  it('go to /steps with the pass of the player and the clock of the device', async () => {
+    const { backend, seen } = server();
+    const before = Date.now();
+    backend.steps!(step('sheet_opened'));
+    await settle();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toBe('https://g.test/api/steps');
+    expect(seen[0]!.init).toMatchObject({ method: 'POST', keepalive: true, headers: { authorization: 'Bearer tok', 'content-type': 'application/json' } });
+    expect(seen[0]!.body.steps).toEqual([step('sheet_opened')]);
+    expect(seen[0]!.body.sentAt).toBeGreaterThanOrEqual(before);
+    expect(seen[0]!.body.sentAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('sentAt is the moment of sending, not of waiting for the pass', async () => {
+    vi.useFakeTimers();
+    const sent: number[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)).sentAt);
+      return new Response(null, { status: 204 });
+    });
+    const backend = httpGameBackend({ baseUrl: 'https://g.test', getToken: () => new Promise((resolve) => setTimeout(() => resolve('tok'), 3_000)) });
+    const asked = Date.now();
+    backend.steps!(step('sheet_opened'));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sent).toEqual([asked + 3_000]);
+    vi.useRealTimers();
+  });
+
+  it.each<Answer>(['lost', 429, 500, 503])('a step that was not taken (%s) goes with the next one, in order', async (answer) => {
+    const { backend, seen } = server(answer);
+    backend.steps!(step('sheet_opened'));
+    await settle();
+    expect(seen, 'no retry without a new step').toHaveLength(1);
+    backend.steps!(step('order_shown'));
+    await settle();
+    expect(seen.map((s) => s.types)).toEqual([['sheet_opened'], ['sheet_opened', 'order_shown']]);
+    backend.steps!(step('closed'));
+    await settle();
+    expect(seen[2]!.types).toEqual(['closed']);
+  });
+
+  it.each([400, 401, 404])('an old or refusing server (%s) drops them', async (status) => {
+    const { backend, seen } = server(status, status);
+    backend.steps!(step('sheet_opened'));
+    await settle();
+    backend.steps!(step('order_shown'));
+    await settle();
+    expect(seen.map((s) => s.types)).toEqual([['sheet_opened'], ['order_shown']]);
+    expect(await backend.createOrder('gems_100')).toEqual(ORDER);
+  });
+
+  it('steps made while a request hangs go together after it, and orders do not wait', async () => {
+    let answer!: (res: Response) => void;
+    const { backend, seen, orders } = server(new Promise<Response>((resolve) => (answer = resolve)));
+    backend.steps!(step('sheet_opened'));
+    await settle();
+    backend.steps!(step('order_shown'));
+    backend.steps!(step('pay_started'));
+    expect(await backend.pay('ord_1', 'sbp')).toEqual(ORDER);
+    expect(orders).toHaveLength(1);
+    expect(seen).toHaveLength(1);
+    answer(new Response(null, { status: 204 }));
+    await settle();
+    expect(seen.map((s) => s.types)).toEqual([['sheet_opened'], ['order_shown', 'pay_started']]);
+  });
+
+  it('a request that never answers is given up and its steps are kept', async () => {
+    vi.useFakeTimers();
+    const bodies: string[][] = [];
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+      bodies.push(JSON.parse(String(init.body)).steps.map((s: SheetEvent) => s.type));
+      init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+    }));
+    const backend = httpGameBackend({ baseUrl: 'https://g.test', getToken: () => 'tok' });
+    backend.steps!(step('sheet_opened'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(bodies).toEqual([['sheet_opened']]);
+    backend.steps!(step('order_shown'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodies[1]).toEqual(['sheet_opened', 'order_shown']);
+    vi.useRealTimers();
+  });
+
+  it('paid is never sent', async () => {
+    const { backend, seen } = server();
+    backend.steps!(step('paid'));
+    await settle();
+    expect(seen).toEqual([]);
+  });
+
+  it('at most 50 steps go at once, the rest right after them', async () => {
+    let answer!: (res: Response) => void;
+    const { backend, seen } = server(new Promise<Response>((resolve) => (answer = resolve)));
+    backend.steps!(step('sheet_opened'));
+    await settle();
+    for (let i = 0; i < 59; i++) backend.steps!(step('method_chosen', { at: i }));
+    answer(new Response(null, { status: 500 }));
+    await settle();
+    expect(seen.map((s) => s.types.length)).toEqual([1, 50, 10]);
+    expect(seen.slice(1).flatMap((s) => s.body.steps).slice(1).map((s) => s.at)).toEqual(Array.from({ length: 59 }, (_, i) => i));
+  });
+
+  it('steps of two purchases never share a request: a refusal of one does not take the other', async () => {
+    const { backend, seen } = server('lost', 404);
+    backend.steps!(step('closed'));
+    await settle();
+    backend.steps!(step('sheet_opened', { attemptId: 'attempt-2' }));
+    await settle();
+    expect(seen.map((s) => s.body.steps.map((one) => one.attemptId))).toEqual([['attempt-1'], ['attempt-1'], ['attempt-2']]);
+  });
+});
+
 describe('bridgeGameBackend', () => {
+  it('leaves the steps to the engine', () => {
+    expect(bridgeGameBackend().steps).toBeUndefined();
+  });
+
   it('sends requests through XHubHost and resolves by reply id', async () => {
     const posted: { id: number; action: string; body: unknown }[] = [];
     const win: Partial<Window> = {

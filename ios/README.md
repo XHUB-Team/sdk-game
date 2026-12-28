@@ -32,7 +32,7 @@ func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
 
 In SwiftUI it is `.onOpenURL { XHubPay.handle($0) }`, without scenes `application(_:open:options:)` of the app delegate. `handle` answers `false` for a link that is not ours.
 
-`from:` is the view controller the sheet is shown over. `configure` takes the `https` address of your game server and stops the app on any other. `Display(title:description:icon:)` adds a product image (`https` or `data:image/png|jpeg|webp;base64`, up to 1 MB). `XHubPay.onEvent { event in ... }` hears the steps of the sheet (`event.type`, `event.orderId`, `event.screen`).
+`from:` is the view controller the sheet is shown over. `configure` takes the `https` address of your game server and stops the app on any other. `Display(title:description:icon:)` adds a product image (`https` or `data:image/png|jpeg|webp;base64`, up to 1 MB). `XHubPay.onEvent { event in ... }` hears the steps of the sheet (`event.type`, `event.attemptId`, `event.orderId`, `event.screen`).
 
 | `result.status` | Meaning |
 |---|---|
@@ -74,6 +74,7 @@ The three order endpoints from the [package README](../README.md#your-backend-fo
 
 - `sbpLink` in the order of an SBP payment, so that the bank opens at once;
 - answer 404 to an order of another player;
+- optional `POST /steps`: the library sends the steps of the sheet there by itself ([how](../README.md#steps-of-the-sheet)). Without it the purchase works the same;
 - pass an address that ends with `/return` as `successUrl`. The page there opens the game by `xhub-game://return`, iOS asks the player before it does: copy [examples/node/return.html](../examples/node/return.html).
 
 ## Build it yourself

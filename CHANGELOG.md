@@ -4,6 +4,38 @@ All notable changes to `@x_hub/sdk-game`. Format: [Keep a Changelog](https://kee
 
 Все заметные изменения пакета `@x_hub/sdk-game` на русском идут вторым разделом ниже.
 
+## [0.5.0] - 2026-12-29
+
+### Added
+
+- the sheet sends its steps to your game server: `POST {baseUrl}/steps` with the player token, from the web sheet (`httpGameBackend`), Android and iOS. The queue is its own: a step never holds an order request and an error never reaches the player. A server without `/steps` keeps working
+- **web, Android, iOS:** `attemptId` in every step: one tap on "Buy" is one attempt. The bridge message `open` takes `attemptId`, so an engine that brings a purchase back goes on with its attempt; Android keeps it by itself
+- **web, Android, iOS:** the step `order_shown`: the player sees the price and the payment methods, once per sheet
+- **server:** `sendSheetSteps(body, receivedAt)` passes the steps to X-Hub and corrects the clock of the device by `sentAt`
+- **Unity:** `XHubPay.OnEvent` hears the steps in C# on the main thread
+- **examples:** the node backend takes `/api/steps` and sends the steps to X-Hub in one batch a second
+
+### Changed
+
+- **web, Android:** a sheet brought back with its order no longer reports `sheet_opened` a second time
+- **web, Android:** a sheet brought back with its order reports `returned` whatever became of the order: before, one paid or closed while the game was dead gave no `returned`. The step to X-Hub (`POST /p/<id>/step`) goes in these cases too
+
+## [0.5.0] - 2026-12-29 (на русском)
+
+### Added
+
+- окно шлёт свои шаги вашему серверу игры: `POST {baseUrl}/steps` с пропуском игрока, из веб-окна (`httpGameBackend`), Android и iOS. Очередь у них своя: шаг не держит запрос заказа, а его ошибку игрок не видит. Сервер без `/steps` работает как раньше
+- **веб, Android, iOS:** `attemptId` в каждом шаге: одно нажатие «Купить» это одна попытка. Сообщение моста `open` принимает `attemptId`, и движок, поднявший покупку снова, продолжает её попытку; Android хранит его сам
+- **веб, Android, iOS:** шаг `order_shown`: игрок видит цену и способы оплаты, один раз на окно
+- **сервер:** `sendSheetSteps(body, receivedAt)` передаёт шаги в X-Hub и правит часы устройства по `sentAt`
+- **Unity:** `XHubPay.OnEvent` отдаёт шаги в C# в главном потоке
+- **примеры:** бэкенд на node принимает `/api/steps` и отправляет шаги в X-Hub одной пачкой в секунду
+
+### Changed
+
+- **веб, Android:** окно, поднятое снова со своим заказом, больше не сообщает `sheet_opened` второй раз
+- **веб, Android:** окно, поднятое снова со своим заказом, сообщает `returned`, чем бы заказ ни кончился: раньше у заказа, который оплатили или закрыли, пока игра была убита, этого шага не было. В X-Hub (`POST /p/<id>/step`) шаг теперь тоже уходит и в этих случаях
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

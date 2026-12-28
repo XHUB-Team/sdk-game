@@ -63,7 +63,7 @@ final class Bridge {
 
     static JSONObject open(Purchase p) throws JSONException {
         JSONObject display = new JSONObject().put("title", p.display.title).put("description", p.display.description).putOpt("icon", p.display.icon);
-        return message("open").put("productId", p.productId).put("display", display).putOpt("orderId", p.orderId);
+        return message("open").put("productId", p.productId).put("display", display).putOpt("orderId", p.orderId).putOpt("attemptId", p.attemptId);
     }
 
     static JSONObject reply(int id, GameServer.Reply r) throws JSONException {

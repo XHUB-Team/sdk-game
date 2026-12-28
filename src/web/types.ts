@@ -35,6 +35,7 @@ export interface GameBackend {
   createOrder(productId: string): Promise<OrderView>;
   pay(orderId: string, method: PayMethod): Promise<OrderView>;
   getOrder(orderId: string): Promise<OrderView>;
+  steps?(event: SheetEvent): void;
 }
 
 export const BACKEND_ERROR_CODES = [
@@ -73,12 +74,13 @@ export interface ProductDisplay {
   icon?: string;
 }
 
-export type SheetEventType = 'sheet_opened' | 'method_chosen' | 'pay_started' | 'link_opened' | 'returned' | 'paid' | 'closed';
+export type SheetEventType = 'sheet_opened' | 'order_shown' | 'method_chosen' | 'pay_started' | 'link_opened' | 'returned' | 'paid' | 'closed';
 
 /** Шаг окна: что сделал игрок. Исхода здесь нет, исход это ответ buy и сервер игры. */
 export interface SheetEvent {
   type: SheetEventType;
   productId: string;
+  attemptId: string;
   orderId?: string;
   /** Часы устройства, мс. */
   at: number;
@@ -91,7 +93,7 @@ export type Locale = 'ru' | 'en';
 export type Theme = 'dark' | 'light' | 'auto';
 
 export type BridgeIn =
-  | { v: 1; type: 'open'; productId: string; display: ProductDisplay; orderId?: string }
+  | { v: 1; type: 'open'; productId: string; display: ProductDisplay; orderId?: string; attemptId?: string }
   | { v: 1; type: 'reply'; id: number; ok: boolean; status?: number; body: unknown }
   | { v: 1; type: 'resume' }
   | { v: 1; type: 'open_failed' }

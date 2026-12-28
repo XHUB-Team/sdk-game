@@ -60,6 +60,7 @@ export interface FlowDeps {
   productId: string;
   /** Заказ, который окно ждало до перезапуска игры. */
   orderId?: string;
+  attemptId?: string;
   /** Банки в окне: хозяин умеет открывать их приложения. Нет: СБП идёт страницей оплаты. */
   banks?: { last(): Bank | null; remember(bank: Bank | null): void };
   isAllowedUrl(url: string): boolean;
@@ -120,6 +121,7 @@ export function startFlow(deps: FlowDeps): Flow {
   let formerBank: Bank | null = null;
   /** Ссылку оплаты открыли, а возврата из неё ещё не было. */
   let linkOpen = false;
+  let orderShown = !!deps.orderId;
 
   // Закрытие это последний шаг: заказ, прочитанный после него, о себе уже не сообщает.
   function event(type: SheetEventType, details: { method?: PayMethod; screen?: Screen } = {}): void {
@@ -200,7 +202,12 @@ export function startFlow(deps: FlowDeps): Flow {
   /** Новому заказу нужен способ оплаты: без него выбирать нечего. */
   function offer(): void {
     view.busy = false;
-    if (view.methods.length > 0) return go('pick');
+    if (view.methods.length > 0) {
+      go('pick');
+      if (!orderShown) event('order_shown');
+      orderShown = true;
+      return;
+    }
     view.reason = 'NO_PAYMENT_METHODS';
     go('unavailable');
   }
@@ -228,10 +235,8 @@ export function startFlow(deps: FlowDeps): Flow {
       view.method = paidBy = 'sbp';
       view.bank = deps.banks?.last() ?? null;
     }
-    if (saved.state === 'payment_pending') {
-      view.returned = true;
-      event('returned');
-    }
+    view.returned = true;
+    event('returned');
     receivedAt = deps.now();
     linkLifeMs = linkLife(saved, receivedAt);
     back();
@@ -397,7 +402,7 @@ export function startFlow(deps: FlowDeps): Flow {
     go('success');
   }
 
-  event('sheet_opened');
+  if (!deps.orderId && !deps.attemptId) event('sheet_opened');
   void (deps.orderId ? restore(deps.orderId) : create());
 
   return {

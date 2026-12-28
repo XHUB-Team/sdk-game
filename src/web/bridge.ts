@@ -1,7 +1,7 @@
 import type { BridgeIn, BridgeOut, ProductDisplay } from './types.js';
 
 export interface BridgeHandlers {
-  open(productId: string, display: ProductDisplay, orderId?: string): void;
+  open(productId: string, display: ProductDisplay, orderId?: string, attemptId?: string): void;
   resume(): void;
   openFailed(): void;
   close(): void;
@@ -24,7 +24,7 @@ export function post(msg: BridgeOut): void {
 function deliver(msg: BridgeIn): boolean | void {
   if (msg?.v !== 1) return;
   if (msg.type === 'reply') return pending.get(msg.id)?.(msg.ok, msg.body, msg.status);
-  if (msg.type === 'open') return handlers ? handlers.open(msg.productId, msg.display, msg.orderId) : refuseOpen();
+  if (msg.type === 'open') return handlers ? handlers.open(msg.productId, msg.display, msg.orderId, msg.attemptId) : refuseOpen();
   if (msg.type === 'resume') return handlers?.resume();
   if (msg.type === 'open_failed') return handlers?.openFailed();
   if (msg.type === 'back') return handlers?.back();

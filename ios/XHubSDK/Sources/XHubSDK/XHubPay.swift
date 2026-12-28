@@ -90,9 +90,10 @@ public struct BuyResult: Equatable {
 
 /// Шаг окна: что сделал игрок. Исхода здесь нет, исход это ответ buy и сервер игры.
 public struct SheetEvent: Equatable {
-    /// sheet_opened, method_chosen, pay_started, link_opened, returned, paid, closed.
+    /// sheet_opened, order_shown, method_chosen, pay_started, link_opened, returned, paid, closed.
     public let type: String
     public let productId: String
+    public let attemptId: String
     /// nil, пока заказа нет.
     public let orderId: String?
     /// Часы телефона, мс.
@@ -105,10 +106,19 @@ public struct SheetEvent: Equatable {
     init(_ event: [String: Any]) {
         type = event["type"] as? String ?? ""
         productId = event["productId"] as? String ?? ""
+        attemptId = event["attemptId"] as? String ?? ""
         orderId = event["orderId"] as? String
         at = (event["at"] as? NSNumber)?.int64Value ?? 0
         method = event["method"] as? String
         screen = event["screen"] as? String
+    }
+
+    var fields: [String: Any] {
+        var fields: [String: Any] = ["type": type, "productId": productId, "attemptId": attemptId, "at": at]
+        fields["orderId"] = orderId
+        fields["method"] = method
+        fields["screen"] = screen
+        return fields
     }
 }
 

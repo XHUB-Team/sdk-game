@@ -10,6 +10,8 @@ import {
   verifyWebhook,
   type Payment,
   type PaymentMethod,
+  type SheetStep,
+  type SheetStepsBody,
   type XHubClient,
 } from '@x_hub/sdk-game/server';
 
@@ -29,7 +31,7 @@ interface Order {
 interface Data { players: Record<string, Player>; tokens: Record<string, string>; orders: Record<string, Order> }
 
 export interface AppDeps {
-  client: Pick<XHubClient, 'createPayment' | 'getPayment' | 'getSbpLink' | 'listPaymentMethods'>;
+  client: Pick<XHubClient, 'createPayment' | 'getPayment' | 'getSbpLink' | 'listPaymentMethods' | 'sendSheetSteps'>;
   webhookSecret: string;
   publicUrl: string;
   dataFile: string;
@@ -45,6 +47,15 @@ class HttpError extends Error {
 const LATE_PAYMENT_WINDOW_MS = 24 * 3_600_000;
 const BODY_LIMIT = 16_384;
 const PAY_MINUTES = 15;
+const STEPS_FROM_SHEET = 50;
+const STEPS_TO_XHUB = 100;
+const STEPS_EVERY_MS = 1_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SCREENS = ['pick', 'banks', 'banks-all', 'opening', 'waiting', 'blocked', 'success', 'closed', 'timeout', 'offline', 'unavailable'];
+const STEP_NEEDS: Record<string, ('orderId' | 'method' | 'screen')[]> = {
+  sheet_opened: [], order_shown: [], method_chosen: ['method'], pay_started: ['method', 'orderId'],
+  link_opened: ['method', 'orderId'], returned: ['orderId'], paid: [], closed: ['screen'],
+};
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const STATIC: Record<string, [string, URL]> = {
@@ -96,6 +107,44 @@ function paymentMethods(client: Pick<XHubClient, 'listPaymentMethods'>, now: () 
   };
 }
 
+function isStep(step: Partial<SheetStep> | null): step is SheetStep {
+  if (typeof step?.type !== 'string' || !Object.hasOwn(STEP_NEEDS, step.type)) return false;
+  const { type, attemptId, productId, orderId, method, screen, at } = step;
+  return typeof attemptId === 'string' && UUID.test(attemptId)
+    && typeof productId === 'string' && Object.hasOwn(CATALOG, productId)
+    && Number.isFinite(at)
+    && (orderId === undefined || typeof orderId === 'string')
+    && (method === undefined || method === 'sbp' || method === 'card')
+    && (screen === undefined || SCREENS.includes(screen))
+    && STEP_NEEDS[type]!.every((field) => step[field] !== undefined);
+}
+
+function stepsOf(body: Record<string, unknown>): SheetStepsBody {
+  const { sentAt, steps } = body;
+  const ok = Number.isFinite(sentAt) && Array.isArray(steps) && steps.length > 0 && steps.length <= STEPS_FROM_SHEET && steps.every(isStep);
+  if (!ok) throw new HttpError(400, 'BAD_STEPS');
+  return { sentAt: sentAt as number, steps };
+}
+
+function stepBatches(client: Pick<XHubClient, 'sendSheetSteps'>, now: () => number) {
+  const waiting: SheetStep[] = [];
+  let timer: NodeJS.Timeout | undefined;
+  function send(): void {
+    clearTimeout(timer);
+    timer = undefined;
+    const sentAt = now();
+    client.sendSheetSteps({ sentAt, steps: waiting.splice(0, STEPS_TO_XHUB) }, sentAt).catch((error: unknown) => {
+      console.warn(`sheet steps are not sent: ${error instanceof XHubError ? error.code : error}`);
+    });
+  }
+  return ({ sentAt, steps }: SheetStepsBody): void => {
+    const behind = now() - sentAt;
+    waiting.push(...steps.map((step) => ({ ...step, at: step.at + behind })));
+    while (waiting.length >= STEPS_TO_XHUB) send();
+    if (waiting.length > 0) timer ??= setTimeout(send, STEPS_EVERY_MS);
+  };
+}
+
 export function createApp(deps: AppDeps) {
   const data: Data = existsSync(deps.dataFile)
     ? JSON.parse(readFileSync(deps.dataFile, 'utf8'))
@@ -104,6 +153,7 @@ export function createApp(deps: AppDeps) {
   const now = deps.now ?? Date.now;
   const read = paymentReads(deps.client, now);
   const methodsFor = paymentMethods(deps.client, now);
+  const keepSteps = stepBatches(deps.client, now);
   const payLocks = new Map<string, Promise<unknown>>();
   const save = () => (writeFileSync(`${deps.dataFile}.tmp`, JSON.stringify(data)), renameSync(`${deps.dataFile}.tmp`, deps.dataFile));
 
@@ -277,6 +327,13 @@ export function createApp(deps: AppDeps) {
       return [200, { gems: player.gems }];
     }
     if (req.method === 'POST' && path === '/api/orders') return [201, await createOrder(playerOf(req), body())];
+    if (req.method === 'POST' && path === '/api/steps') {
+      const player = playerOf(req);
+      const sheet = stepsOf(body());
+      for (const { orderId } of sheet.steps) if (orderId !== undefined) orderOf(orderId, player);
+      keepSteps(sheet);
+      return [204, undefined];
+    }
     if (req.method === 'POST' && m?.[2]) {
       const player = playerOf(req);
       const order = orderOf(m[1]!, player);

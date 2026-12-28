@@ -33,7 +33,88 @@ static class Check
     [DllImport("__Internal")]
     static extern void xhub_test_lose_sheet();
 
+    [DllImport("__Internal")]
+    static extern int xhub_test_hears();
+
+    [DllImport("__Internal")]
+    static extern void xhub_test_step(string type, string productId, string attemptId, string orderId, string method, string screen, long at);
+
+    static bool Hears() => xhub_test_hears() != 0;
+    static void Native(string type, string orderId, string method, string screen, long at) =>
+        xhub_test_step(type, "Самоцветы", "attempt-1", orderId, method, screen, at);
+
     static string Called() => Marshal.PtrToStringAnsi(xhub_test_called());
+#endif
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+    static bool Hears() => Java.Calls.Exists(call => call.Method == "onEvent");
+    static void Native(string type, string orderId, string method, string screen, long at)
+    {
+        var e = new AndroidJavaObject("SheetEvent");
+        e.Fields["type"] = type;
+        e.Fields["productId"] = "Самоцветы";
+        e.Fields["attemptId"] = "attempt-1";
+        e.Fields["orderId"] = orderId;
+        e.Fields["method"] = method;
+        e.Fields["screen"] = screen;
+        e.Fields["at"] = at;
+        var proxy = Java.Calls.FindLast(call => call.Method == "onEvent").Args[0];
+        var android = new Thread(() => proxy.GetType().GetMethod("onEvent").Invoke(proxy, new object[] { e }));
+        android.Start();
+        android.Join();
+    }
+#endif
+
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+    static void Steps(Frames frames, int main, Action<string> answerPurchase, Func<BuyResult> purchase)
+    {
+        That(!Hears(), "без OnEvent библиотека слушателя не получает");
+        XHubPay.OnEvent(null);
+        That(!Hears(), "снять то, чего не было, можно");
+
+        var heard = new List<SheetEvent>();
+        var thread = 0;
+        XHubPay.OnEvent(_ => That(false, "прежний слушатель больше не зовётся"));
+        XHubPay.OnEvent(e => { heard.Add(e); thread = Thread.CurrentThread.ManagedThreadId; });
+#if UNITY_ANDROID
+        var (cls, _, args) = Java.Calls.FindLast(call => call.Method == "onEvent");
+        That(cls == "online.xhub.sdk.XHubPay" && ((AndroidJavaProxy)args[0]).Interface == "online.xhub.sdk.SheetEvents", "слушатель отдан как SheetEvents");
+#endif
+        Native("sheet_opened", null, null, null, 1797980000000);
+        Native("order_shown", "ord_1", null, null, 1797980000001);
+        Native("method_chosen", "ord_1", "card", null, 1797980000002);
+        Native("pay_started", "ord_1", "card", null, 1797980000003);
+        Native("link_opened", "ord_1", "card", null, 1797980000004);
+        Native("returned", "ord_1", null, null, 1797980000005);
+        Native("paid", "ord_1", null, null, 1797980000006);
+        Native("closed", "ord_1", null, "success", 1797980000007);
+        That(heard.Count == 0, "шаги ждут следующего кадра Unity");
+        frames.Next();
+        That(string.Join(" ", heard.ConvertAll(e => e.Type)) == "sheet_opened order_shown method_chosen pay_started link_opened returned paid closed", "все восемь шагов по порядку");
+        That(thread == main, "шаги в главном потоке");
+        That(heard.TrueForAll(e => e.ProductId == "Самоцветы" && e.AttemptId == "attempt-1") && heard[3].At == 1797980000003, "товар, попытка и момент шага дошли");
+        That(heard[0].OrderId == null && heard[0].Method == null && heard[0].Screen == null, "чего у шага нет, то null");
+        That(heard[4].OrderId == "ord_1" && heard[4].Method == "card" && heard[7].Screen == "success", "заказ, способ и экран дошли");
+
+        var after = 0;
+        XHubPay.OnEvent(e =>
+        {
+            after++;
+            if (e.Type == "sheet_opened") throw new InvalidOperationException("ошибка игры");
+        });
+        Native("sheet_opened", null, null, null, 1);
+        Native("order_shown", "ord_1", null, null, 2);
+        answerPurchase("PENDING");
+        frames.Next();
+        That(after == 2, "после исключения игры следующий шаг приходит");
+        That(purchase() != null && purchase().Status == BuyStatus.Pending, "и покупка отвечает");
+
+        Native("closed", null, null, "pick", 3);
+        XHubPay.OnEvent(null);
+        Native("closed", null, null, "pick", 4);
+        frames.Next();
+        That(after == 2, "после null шаги не приходят");
+    }
 #endif
 
     static void Main()
@@ -81,6 +162,11 @@ static class Check
         That(answer == null, "в потоке Android игра ответ не получает");
         frames.Next();
         That(answer.Status == BuyStatus.Pending && answer.OrderId == "ord_1" && answer.Reason == null, "ответ разобран");
+
+        answer = null;
+        XHubPay.Buy("gems", new ProductDisplay("t", "d"), Done);
+        var open = Java.Calls[3].Args[3];
+        Steps(frames, main, _ => open.GetType().GetMethod("onResult").Invoke(open, new object[] { result }), () => answer);
 #elif UNITY_IOS && !UNITY_EDITOR
         That(Called() == "buy gems|Самоцветы|Мешочек|https://game.example.com/gems.png|pass-2", "поля и пропуск момента покупки доходят до Swift");
         BuyResult second = null;
@@ -107,10 +193,16 @@ static class Check
         xhub_test_answer("FAILED", null, "NO_WINDOW");
         frames.Next();
         That(answer.Status == BuyStatus.Failed && answer.Reason == "NO_WINDOW", "после ответа можно покупать снова");
+
+        answer = null;
+        XHubPay.Buy("gems", new ProductDisplay("t", "d"), Done);
+        Steps(frames, main, text => xhub_test_answer(text, "ord_4", null), () => answer);
 #else
         That(answer == null, "ответ не раньше следующего кадра");
         frames.Next();
         That(answer.Status == BuyStatus.Failed && answer.Reason == "UNSUPPORTED_PLATFORM", "в редакторе честный отказ");
+        XHubPay.OnEvent(_ => { });
+        XHubPay.OnEvent(null);
 #endif
         That(answeredIn == main, "ответ в главном потоке");
     }

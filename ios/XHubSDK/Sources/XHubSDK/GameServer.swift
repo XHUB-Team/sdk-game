@@ -1,6 +1,6 @@
 import Foundation
 
-/// Сервер игры: три ручки заказа, те же, что у веб-панели.
+/// Сервер игры: три ручки заказа и шаги панели, те же, что у веб-панели.
 struct GameServer {
     /// Чтение заказа обязано уложиться в 10 секунд от возврата игрока до экрана успеха, поэтому зависшее соединение бросаем рано.
     private static let getTimeout: TimeInterval = 4
@@ -30,9 +30,9 @@ struct GameServer {
         do {
             switch action {
             case "create":
-                return try await send("POST", "/orders", ["productId": body["productId"] ?? ""])
+                return try await send("POST", "/orders") { ["productId": body["productId"] ?? ""] }
             case "pay":
-                return try await send("POST", order + "/pay", ["method": body["method"] ?? ""])
+                return try await send("POST", order + "/pay") { ["method": body["method"] ?? ""] }
             default:
                 return try await send("GET", order, nil)
             }
@@ -41,12 +41,17 @@ struct GameServer {
         }
     }
 
+    func steps(_ steps: [[String: Any]]) async -> Int {
+        let reply = try? await send("POST", "/steps") { ["sentAt": Int64(Date().timeIntervalSince1970 * 1000), "steps": steps] }
+        return reply?.status ?? 0
+    }
+
     private static func encode(_ part: String) -> String {
         let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~")
         return part.addingPercentEncoding(withAllowedCharacters: safe) ?? ""
     }
 
-    private func send(_ method: String, _ path: String, _ body: [String: String]?) async throws -> Reply {
+    private func send(_ method: String, _ path: String, _ body: (() -> [String: Any])?) async throws -> Reply {
         guard let pass = try await token() else { return Reply(status: 401, body: nil) }
         guard let url = URL(string: base + path) else { return Reply(status: 0, body: nil) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
@@ -56,7 +61,7 @@ struct GameServer {
         request.setValue("Bearer " + pass, forHTTPHeaderField: "Authorization")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            request.httpBody = try JSONSerialization.data(withJSONObject: body())
         }
         let (data, response) = try await URLSession.shared.data(for: request, delegate: NoRedirect())
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

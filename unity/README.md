@@ -17,13 +17,23 @@ The classes are in the namespace `XHub`. `Configure` takes the `https` address o
 | `Closed` | no money will come |
 | `Failed` | see `result.Reason`, the codes are those of the [Android](../android/README.md) and [iOS](../ios/README.md) libraries |
 
-Goods are delivered by your server, never by this answer: read the inventory from it at every start. Step events are not in the Unity wrapper yet.
+Goods are delivered by your server, never by this answer: read the inventory from it at every start.
 
 A product image is the optional third argument, `new ProductDisplay("100 gems", "A small pouch", icon)`: an `https` address or `data:image/png|jpeg|webp;base64` up to 1 MB. From a readable texture: `"data:image/png;base64," + Convert.ToBase64String(texture.EncodeToPNG())`.
 
+## Steps of the sheet
+
+```csharp
+XHubPay.OnEvent(step => analytics.Log(step.Type, step.ProductId, step.Method, step.Screen));
+```
+
+Call it once at start, before `Buy`. The steps come in order: `sheet_opened`, `order_shown` (the player sees the price), `method_chosen`, `pay_started`, `link_opened`, `returned`, `paid`, `closed`. A step has `Type`, `ProductId`, `AttemptId` (one tap on "Buy"), `OrderId`, `Method` (`sbp` or `card`), `Screen` (only at `closed`) and `At`, the clock of the phone in ms; what a step does not have is `null`. There is one listener, the last one; `OnEvent(null)` takes it off. An exception in it goes to the Unity log and nothing is lost. Never deliver goods by a step.
+
+On Android Unity is paused while the sheet is open, so the steps come together when the game is back on the screen; `At` keeps the real moment. If the system killed the game during a payment, the steps after that come only when the game has called `OnEvent` again. The library sends all of them to `POST /steps` of your server anyway ([how](../README.md#steps-of-the-sheet)), and with it X-Hub counts the way from "Buy" to paid.
+
 Requirements: an Android build with Minimum API Level 26 or higher (Player Settings, Android; the library declares it, a lower one does not build) and Android System WebView 87+ on the device; an iOS build with Target minimum iOS Version 16.4 or higher.
 
-Call both from the Unity main thread; the answer comes there too. The token is taken once, at `Buy` (on Android Unity is paused while the sheet is open): give one that lives longer than a payment. In the editor and on other platforms `Buy` answers `Failed` with `UNSUPPORTED_PLATFORM`. If the system killed the game during a payment, there is no answer: your server knows the outcome, and the next `Buy` is a new order.
+Call all of them from the Unity main thread; the answer comes there too. The token is taken once, at `Buy` (on Android Unity is paused while the sheet is open): give one that lives longer than a payment. In the editor and on other platforms `Buy` answers `Failed` with `UNSUPPORTED_PLATFORM`. If the system killed the game during a payment, there is no answer: your server knows the outcome, and the next `Buy` is a new order.
 
 ## iOS
 

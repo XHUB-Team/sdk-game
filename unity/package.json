@@ -1,6 +1,6 @@
 {
   "name": "online.xhub.sdk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "displayName": "X-Hub Pay",
   "description": "One buy call: the payment sheet, the payment page and the answer to the game",
   "unity": "2022.3",

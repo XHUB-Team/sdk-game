@@ -5,6 +5,7 @@ import {
   type Payment,
   type PaymentMethod,
   type Refund,
+  type SheetStepsBody,
   badResponse,
   parsePage,
   parsePayment,
@@ -53,6 +54,7 @@ export type XHubClient = ReturnType<typeof createXHubClient>;
 
 const AMOUNT = /^\d+\.\d{2}$/;
 const METHODS: readonly PaymentMethod[] = ['sbp', 'card', 'sberpay'];
+const STEP_AGE_LIMIT_MS = 12 * 3_600_000;
 const NSPK_LINK = /^https:\/\/qr\.nspk\.ru\/[A-Za-z0-9]{1,64}(\?[A-Za-z0-9=&._-]*)?$/;
 
 function requireText(value: unknown, field: string): string {
@@ -231,6 +233,20 @@ export function createXHubClient(options: XHubClientOptions) {
     },
     async cancelRefund(refundId: string): Promise<Refund> {
       return parseRefund(await send('POST', `/refunds/${id(refundId, 'refundId')}/cancel`));
+    },
+    async sendSheetSteps(body: SheetStepsBody, receivedAt: number): Promise<void> {
+      const steps = body.steps
+        .filter((step) => step.type !== 'paid')
+        .map((step) => ({
+          attempt_id: step.attemptId,
+          step: step.type,
+          product_id: step.productId,
+          method: step.method,
+          external_id: step.orderId,
+          screen: step.screen,
+          at: new Date(receivedAt - Math.min(Math.max(body.sentAt - step.at, 0), STEP_AGE_LIMIT_MS)).toISOString(),
+        }));
+      if (steps.length > 0) await send('POST', '/analytics/sheet-steps', { steps });
     },
     async expireSandboxPayment(paymentId: string): Promise<{ status: string; expired_at: string }> {
       const raw = await send('POST', `/sandbox/payments/${id(paymentId, 'paymentId')}/expire`);
