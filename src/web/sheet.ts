@@ -55,10 +55,15 @@ export function createFrame(opts: { gameElement?: HTMLElement; onClosed: () => v
     if (opts.gameElement) opts.gameElement.inert = false;
     closeTimer = setTimeout(() => {
       dialog.close();
-      dialog.style.translate = '';
+      offset(null);
       if (opener instanceof HTMLElement) opener.focus({ preventScroll: true });
       opts.onClosed();
     }, reducedMotion() ? 150 : 240);
+  }
+
+  function offset(dy: number | null): void {
+    if (window.CSS.supports('translate', '0px')) dialog.style.translate = dy === null ? '' : `0 ${dy}px`;
+    else dialog.style.marginBottom = dy === null ? '' : `${-dy}px`;
   }
 
   function fitToGame(): void {
@@ -69,6 +74,8 @@ export function createFrame(opts: { gameElement?: HTMLElement; onClosed: () => v
   }
 
   function show(view: HTMLElement): void {
+    dialog.toggleAttribute('data-tall', view.hasAttribute('data-tall'));
+    dialog.toggleAttribute('data-short', view.hasAttribute('data-short'));
     if (slot.contains(root.activeElement)) dialog.focus({ preventScroll: true });
     if (!dialog.hasAttribute('data-open')) replaceScreen(slot, view);
     else runTransition(slot, view, reducedMotion());
@@ -91,7 +98,7 @@ export function createFrame(opts: { gameElement?: HTMLElement; onClosed: () => v
   let dragging = false;
   dialog.addEventListener('pointerdown', (e) => {
     const target = e.target as Element;
-    if (!target.closest('[data-drag]') || target.closest('button, a')) return;
+    if (!target.closest('[data-drag]') || target.closest('button, input, a')) return;
     dragging = true;
     startY = lastY = e.clientY;
     lastT = e.timeStamp;
@@ -106,7 +113,7 @@ export function createFrame(opts: { gameElement?: HTMLElement; onClosed: () => v
     if (dt > 0) speed = (e.clientY - lastY) / dt;
     lastY = e.clientY;
     lastT = e.timeStamp;
-    dialog.style.translate = `0 ${dy}px`;
+    offset(dy);
   });
   const release = (e: PointerEvent): void => {
     if (!dragging) return;
@@ -114,7 +121,7 @@ export function createFrame(opts: { gameElement?: HTMLElement; onClosed: () => v
     dialog.removeAttribute('data-dragging');
     const dy = Math.max(0, e.clientY - startY);
     const visible = window.innerHeight - (dialog.getBoundingClientRect().top - dy);
-    dialog.style.translate = '';
+    offset(null);
     if (dy > visible * 0.3 || (speed > 0.6 && dy > 24)) close();
   };
   dialog.addEventListener('pointerup', release);

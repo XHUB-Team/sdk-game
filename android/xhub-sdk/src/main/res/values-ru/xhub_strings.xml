@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xhub_page">Страница оплаты</string>
+    <string name="xhub_page_close">Закрыть страницу оплаты</string>
+    <string name="xhub_page_failed">Нет связи</string>
+    <string name="xhub_page_failed_note">Проверьте интернет и повторите</string>
+    <string name="xhub_page_retry">Повторить</string>
+</resources>

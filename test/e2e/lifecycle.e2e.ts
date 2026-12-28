@@ -27,7 +27,7 @@ async function reachSuccess(page: Page, title: string): Promise<void> {
   await (await popup)?.close();
   await setFake(page, { state: 'paid' });
   await pollNow(page);
-  await expect(page.getByText('Оплачено, покупка придёт в игру')).toBeVisible();
+  await expect(page.locator('.success-title')).toBeVisible();
 }
 
 const letterCells = (page: Page): Promise<string[]> =>
@@ -35,18 +35,12 @@ const letterCells = (page: Page): Promise<string[]> =>
     [...document.querySelector('xhub-sheet')!.shadowRoot!.querySelectorAll('.letters > *')].map((n) => n.textContent ?? ''),
   );
 
-test('the success title is split by graphemes: accents, flags and emoji sequences stay whole', async ({ page }) => {
+test('the success screen shows Оплачено by letters and the title whole', async ({ page }) => {
   await openGame(page);
-  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
-  await reachSuccess(page, `e\u0301e\u0301 \u{1F1F7}\u{1F1FA} ${family}`);
-  expect(await letterCells(page)).toEqual(['e\u0301', 'e\u0301', '\u00A0', '\u{1F1F7}\u{1F1FA}', '\u00A0', family]);
-});
-
-test('an RTL title is not cut into separate letters', async ({ page }) => {
-  await openGame(page);
-  const title = '\u0645\u0631\u062D\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645';
+  const title = 'e\u0301 \u{1F1F7}\u{1F1FA} \u{1F468}\u200D\u{1F469}\u200D\u{1F467} \u0645\u0631\u062D\u0628\u0627';
   await reachSuccess(page, title);
-  expect(await letterCells(page)).toEqual([title]);
+  expect(await letterCells(page)).toEqual([...'Оплачено']);
+  expect(await page.locator('.success-note').textContent()).toBe(title);
 });
 
 test('bridge: destroying an older mount keeps the newer one answering the engine', async ({ page }) => {
@@ -82,4 +76,29 @@ test('buy after destroy fails at once and never reaches the backend', async ({ p
   });
   expect(out.calls).toBe(0);
   expect(out.result).toEqual({ status: 'failed', reason: 'DESTROYED' });
+});
+
+test('a host gets event messages before closed', async ({ page }) => {
+  type Message = { type: string; event?: { type: string }; step?: string };
+  const payment = 'https://pay.x-hub.online/p/11111111-2222-3333-4444-555555555555';
+  await withHost(page);
+  await openGame(page);
+  await page.evaluate(() => (navigator.sendBeacon = () => true));
+  await setFake(page, { payUrl: payment });
+  await deliver(page, OPEN);
+  const pay = page.getByRole('button', { name: /Оплатить/ });
+  await expect(pay).toBeEnabled();
+  await pay.click();
+  await expect(page.getByText('Подтвердите оплату на странице оплаты')).toBeVisible();
+  await deliver(page, { v: 1, type: 'close' });
+  await page.waitForFunction(() => (window as unknown as { posted: Posted }).posted.some((m) => m.type === 'closed'));
+  const messages = (await posted(page)) as Message[];
+  expect(messages.map((m) => (m.type === 'event' ? [m.event?.type, m.step] : [m.type]))).toEqual([
+    ['sheet_opened', undefined],
+    ['pay_started', undefined],
+    ['open_url'],
+    ['link_opened', `${payment}/step?s=sdk&e=link_opened`],
+    ['closed', `${payment}/step?s=sdk&e=closed&sc=waiting`],
+    ['closed'],
+  ]);
 });

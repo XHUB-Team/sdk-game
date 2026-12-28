@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application>
+        <!-- behind: панель стоит в той же ориентации, что и игра под ней. -->
+        <activity
+            android:name=".SheetActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="behind"
+            android:theme="@style/XHubSheet"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Адрес один на все игры: ссылка называет пакет игры, поэтому чужое приложение её не получает. -->
+        <activity
+            android:name=".ReturnActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="return"
+                    android:scheme="xhub-game" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

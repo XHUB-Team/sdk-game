@@ -69,7 +69,7 @@ describe('docs examples compile', () => {
 
 describe('API names in the docs exist', () => {
   const client = server.createXHubClient({ apiKey: 'k', apiSecret: 's' });
-  const known = new Set([...Object.keys(server), ...Object.keys(web), ...Object.keys(client), 'buy', 'orderVerdict', 'getToken']);
+  const known = new Set([...Object.keys(server), ...Object.keys(web), ...Object.keys(client), 'buy', 'orderVerdict', 'getToken', 'XHubPay']);
   const API_NAME = /^(?:XHub\w+|Backend\w+|(?:create|get|list|cancel|expire|verify|check|mount|http|bridge|is)[A-Z]\w*)$/;
 
   for (const file of DOCS) {

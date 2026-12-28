@@ -13,6 +13,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test", "examples", "*.ts"],
+  "include": ["src", "test", "examples", "android/*.test.ts", "*.ts"],
   "exclude": ["test/artifacts"]
 }

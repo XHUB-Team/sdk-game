@@ -4,4 +4,5 @@ dist/
 test/artifacts/
 data.json
 .env
+unity/Runtime/Plugins/Android/*.aar
 .env.*

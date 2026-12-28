@@ -53,6 +53,7 @@ export type XHubClient = ReturnType<typeof createXHubClient>;
 
 const AMOUNT = /^\d+\.\d{2}$/;
 const METHODS: readonly PaymentMethod[] = ['sbp', 'card', 'sberpay'];
+const NSPK_LINK = /^https:\/\/qr\.nspk\.ru\/[A-Za-z0-9]{1,64}(\?[A-Za-z0-9=&._-]*)?$/;
 
 function requireText(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim() === '') throw inputError(`${field} must be a non-empty string`);
@@ -119,6 +120,7 @@ export function createXHubClient(options: XHubClientOptions) {
           headers,
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: AbortSignal.timeout(timeoutMs),
+          redirect: 'error',
         });
       } catch (error) {
         lastError = transportError(error);
@@ -159,6 +161,12 @@ export function createXHubClient(options: XHubClientOptions) {
     });
   }
 
+  async function getPaymentSbpLink(paymentId: string): Promise<string | null> {
+    const raw = (await send('GET', `/payments/${id(paymentId, 'paymentId')}/sbp-link`)) as { sbp_link?: unknown };
+    if (typeof raw?.sbp_link !== 'string' && raw?.sbp_link !== null) throw badResponse(200, 'sbp-link: no sbp_link');
+    return raw.sbp_link;
+  }
+
   return {
     async createPayment(input: CreatePaymentInput): Promise<Payment> {
       const body = paymentBody(input);
@@ -178,10 +186,16 @@ export function createXHubClient(options: XHubClientOptions) {
       });
       return parsePage(await send('GET', `/payments${qs}`), parsePayment);
     },
-    async getPaymentSbpLink(paymentId: string): Promise<string | null> {
-      const raw = (await send('GET', `/payments/${id(paymentId, 'paymentId')}/sbp-link`)) as { sbp_link?: unknown };
-      if (typeof raw?.sbp_link !== 'string' && raw?.sbp_link !== null) throw badResponse(200, 'sbp-link: no sbp_link');
-      return raw.sbp_link;
+    getPaymentSbpLink,
+    /** `sbpLink` of an order for the sheet. null: this payment has no bank link, or it is off for the account. */
+    async getSbpLink(paymentId: string): Promise<string | null> {
+      try {
+        const link = await getPaymentSbpLink(paymentId);
+        return link !== null && NSPK_LINK.test(link) ? link : null;
+      } catch (error) {
+        if (error instanceof XHubError && error.status === 403) return null;
+        throw error;
+      }
     },
     async listPaymentMethods(): Promise<Record<string, unknown>[]> {
       const raw = await send('GET', '/payment-methods');

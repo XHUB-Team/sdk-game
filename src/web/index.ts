@@ -13,5 +13,7 @@ export {
   type OrderView,
   type PayMethod,
   type ProductDisplay,
+  type SheetEvent,
+  type SheetEventType,
   type Theme,
 } from './types.js';

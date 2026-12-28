@@ -19,13 +19,17 @@ function toOrder(body: unknown): OrderView {
     typeof o.state === 'string' &&
     STATES.includes(o.state);
   if (!ok) throw new BackendError('NETWORK', 'unexpected order shape from the game backend');
-  return o as OrderView;
+  const order = o as OrderView;
+  if (order.methods === undefined) return order;
+  const known = Array.isArray(order.methods) ? order.methods.filter((m) => m === 'sbp' || m === 'card') : [];
+  return { ...order, methods: [...new Set(known)] };
 }
 
-function toError(body: unknown, unauthorized: boolean): BackendError {
-  if (unauthorized) return new BackendError('UNAUTHORIZED');
+function toError(body: unknown, status: number | undefined, reading: boolean): BackendError {
+  if (status === 401 || status === 403) return new BackendError('UNAUTHORIZED');
   const e = body as { error?: unknown; message?: unknown } | null;
-  const code = BACKEND_ERROR_CODES.find((c) => c === e?.error) ?? 'NETWORK';
+  const missing = reading && status === 404 ? 'ORDER_CLOSED' : 'NETWORK';
+  const code = BACKEND_ERROR_CODES.find((c) => c === e?.error) ?? missing;
   return new BackendError(code, typeof e?.message === 'string' ? e.message : code);
 }
 
@@ -65,7 +69,7 @@ export function httpGameBackend({ baseUrl, getToken }: HttpGameBackendOptions): 
     } finally {
       clearTimeout(timer);
     }
-    if (!res.ok) throw toError(parsed, res.status === 401 || res.status === 403);
+    if (!res.ok) throw toError(parsed, res.status, method === 'GET');
     return toOrder(parsed);
   }
 
@@ -80,7 +84,7 @@ export function bridgeGameBackend(): GameBackend {
   async function call(action: 'create' | 'pay' | 'get', body: Record<string, string>): Promise<OrderView> {
     const reply = await bridgeRequest(action, body, TIMEOUT_MS);
     if (!reply) throw new BackendError('NETWORK');
-    if (!reply.ok) throw toError(reply.body, reply.status === 401 || reply.status === 403);
+    if (!reply.ok) throw toError(reply.body, reply.status, action === 'get');
     return toOrder(reply.body);
   }
 

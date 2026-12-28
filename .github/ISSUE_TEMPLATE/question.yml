@@ -1,0 +1,15 @@
+name: Question / Вопрос
+description: How to use the SDK / Как пользоваться SDK
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This tracker is public: do not paste API keys, secrets or players' personal data.
+        Трекер публичный: не вставляйте ключи API, секреты и персональные данные игроков.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question / Вопрос
+    validations:
+      required: true

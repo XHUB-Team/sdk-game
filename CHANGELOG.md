@@ -4,6 +4,56 @@ All notable changes to `@x_hub/sdk-game`. Format: [Keep a Changelog](https://kee
 
 Все заметные изменения пакета `@x_hub/sdk-game` на русском идут вторым разделом ниже.
 
+## [0.3.0] - 2026-12-28
+
+### Changed
+
+- **breaking, web:** `BuyResult.status` is `paid`, `pending`, `closed` or `failed`, the same as on Android and Unity: `cancelled` became `pending` or `closed`, `busy` became `failed` with `BUSY`, `late_possible` is gone, such an answer is `pending`
+- **web:** a 404 on `GET` of an order means the order is closed; on `ORDER_CLOSED` from `pay` the sheet takes a new order once by itself; the bridge has new messages `back` and `open_failed`, and `open` takes `orderId`
+- **examples:** the node backend answers `sbpLink`, reads X-Hub sparingly, takes payment methods from X-Hub, sends `ttl_minutes` so that `expires_at` is the time to pay, and serves a `/return` page that opens the Android game
+
+### Added
+
+- the native Android library (`android/`, `XHubPay.buy`, the payment page inside the same sheet) and the Unity package (`unity/`)
+- ready `xhub-sdk-0.3.0.aar` and `online.xhub.sdk-0.3.0.tgz` on the release page
+- the sheet works from Chrome and Android System WebView 87; an older WebView on Android gets `failed` with `WEBVIEW_OUTDATED`
+- optional `methods` of an order: the sheet shows only them
+- optional product image (`icon`); success shows it with no button and closes itself in 2 s
+- `onEvent` with the steps of the sheet and the `event` message of the bridge; steps of SBP payments reach X-Hub analytics
+- SBP on Android and Unity: the player picks a bank in the sheet and its application opens at once; the order needs `sbpLink`, without it SBP goes through the payment page
+- `getSbpLink` of the server client: the bank link of a payment for `sbpLink`
+- "Another bank or method" on the waiting screen: back to the choice while the payment is still watched
+
+### Fixed
+
+- a tap on "Pay" with an order that is already paid shows success, not "not paid"
+- **server:** the client does not follow redirects, so the API keys never reach another host; `verifyWebhook` throws on an empty secret instead of accepting a signature made with it
+
+## [0.3.0] - 2026-12-28 (на русском)
+
+### Changed
+
+- **ломающее, веб:** `BuyResult.status` это `paid`, `pending`, `closed` или `failed`, как на Android и Unity: `cancelled` стал `pending` или `closed`, `busy` стал `failed` с `BUSY`, `late_possible` убран, такой ответ это `pending`
+- **веб:** 404 на `GET` заказа значит, что заказ закрыт; на `ORDER_CLOSED` из `pay` окно один раз само берёт новый заказ; в мосте новые сообщения `back` и `open_failed`, а `open` принимает `orderId`
+- **примеры:** бэкенд на node отдаёт `sbpLink`, бережёт чтения X-Hub, берёт способы оплаты из X-Hub, передаёт `ttl_minutes`, чтобы `expires_at` был сроком оплаты, и отдаёт страницу `/return`, открывающую игру на Android
+
+### Added
+
+- родная библиотека Android (`android/`, `XHubPay.buy`, страница оплаты в той же панели) и пакет Unity (`unity/`)
+- готовые `xhub-sdk-0.3.0.aar` и `online.xhub.sdk-0.3.0.tgz` на странице выпуска
+- окно работает начиная с Chrome и Android System WebView 87; WebView старше на Android получает `failed` с `WEBVIEW_OUTDATED`
+- необязательные `methods` у заказа: окно показывает только их
+- необязательная картинка товара (`icon`): она видна и на экране успеха, который без кнопки и сам закрывается через 2 с
+- `onEvent` с шагами окна и сообщение моста `event`; шаги платежей СБП попадают в аналитику X-Hub
+- СБП на Android и Unity: банк выбирают в окне, и сразу открывается его приложение; заказу нужен `sbpLink`, без него СБП идёт страницей оплаты
+- `getSbpLink` в клиенте сервера: ссылка СБП платежа для `sbpLink`
+- «Другой банк или способ» на ожидании: обратно к выбору, за платежом окно следит дальше
+
+### Fixed
+
+- «Оплатить» на уже оплаченном заказе показывает успех, а не «не прошла»
+- **server:** клиент не идёт по перенаправлениям, и ключи API не попадают на чужой хост; `verifyWebhook` с пустым секретом бросает ошибку, а не принимает подпись, сделанную им же
+
 ## [0.2.0] - 2026-12-14
 
 ### Changed
@@ -48,5 +98,6 @@ First release.
 - README на английском и русском с путём покупки, контрактом `GameBackend` и моста, ошибками и правилами интеграции; скилл `xhub-game-sdk` для ИИ-агента; примеры и скилл входят в пакет
 - лицензия MIT
 
+[0.3.0]: https://github.com/XHUB-Team/sdk-game/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/XHUB-Team/sdk-game/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/XHUB-Team/sdk-game/releases/tag/v0.1.0

@@ -1,11 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
-import { PRODUCT, PRODUCT_EN, buy as buyProduct, openGame, pollNow, setFake } from './game.js';
+import { PRODUCT, PRODUCT_EN, buy as buyProduct, openGame, openSheet, pollNow, say, setFake } from './game.js';
 
 let product = PRODUCT;
 const buy = (page: Page): Promise<void> => buyProduct(page, product);
 
-const WIDTHS = [320, 390, 768, 1280];
-const HEIGHT = { 320: 568, 390: 844, 768: 1024, 1280: 720 } as Record<number, number>;
+const WIDTHS = [320, 390, 768, 800, 1280];
+const HEIGHT = { 320: 568, 390: 844, 768: 1024, 800: 360, 1280: 720 } as Record<number, number>;
 
 const PAY = /^(Оплатить|Pay) /;
 
@@ -42,7 +42,7 @@ const STATES: Record<string, { reach: (page: Page) => Promise<void>; shows: RegE
       await setFake(page, { state: 'paid' });
       await pollNow(page);
     },
-    shows: /Оплачено|Paid,/,
+    shows: /Оплачено|Paid/,
   },
   closed: {
     reach: async (page) => {
@@ -81,6 +81,7 @@ const STATES: Record<string, { reach: (page: Page) => Promise<void>; shows: RegE
 interface Measure {
   sideways: string[];
   cut: boolean;
+  overlap: string[];
   small: string[];
   text: string;
 }
@@ -91,6 +92,8 @@ function measure(page: Page): Promise<Measure> {
     const dialog = root.querySelector('dialog')!.getBoundingClientRect();
     const view = root.querySelector('.slot > .view') as HTMLElement;
     const bottom = Math.min(innerHeight, root.querySelector('.slot')!.getBoundingClientRect().bottom);
+    const foot = view.lastElementChild!;
+    const limit = foot.classList.contains('body') ? Infinity : foot.getBoundingClientRect().top;
     const sideways = [...view.querySelectorAll('*')]
       .filter((el) => {
         const r = el.getBoundingClientRect();
@@ -106,8 +109,14 @@ function measure(page: Page): Promise<Measure> {
       sideways: document.documentElement.scrollWidth > innerWidth ? ['page'] : sideways,
       cut: [...view.querySelectorAll('*')].some((el) => {
         const r = el.getBoundingClientRect();
-        return r.height > 0 && r.bottom > bottom + 0.5;
+        return r.height > 0 && !el.closest('.bank-list') && r.bottom > bottom + 0.5;
       }),
+      overlap: [...view.querySelectorAll('.body *')]
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.height > 0 && !el.closest('[aria-hidden]') && (r.top < dialog.top || r.bottom > limit);
+        })
+        .map((el) => el.className.toString() || el.tagName),
       small,
       text: `${view.textContent} ${labels}`,
     };
@@ -119,10 +128,13 @@ for (const locale of ['ru', 'en']) {
     for (const [state, { reach, shows }] of Object.entries(STATES)) {
       test(`${state} ${locale} ${theme}`, async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 844 });
+        // Успех сам закрывается через 2 с, а съёмка пяти ширин дольше: его таймер стоит на время снимков.
+        if (state === 'success') await page.clock.install();
         await openGame(page, { locale, theme });
         product = locale === 'en' ? PRODUCT_EN : PRODUCT;
         await reach(page);
         await expect(page.getByText(shows).or(page.getByRole('button', { name: shows }))).toBeVisible();
+        if (state === 'success') await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
         await page.waitForTimeout(state === 'success' ? 1_400 : 700);
         for (const width of WIDTHS) {
           await page.setViewportSize({ width, height: HEIGHT[width]! });
@@ -131,6 +143,7 @@ for (const locale of ['ru', 'en']) {
           const at = `${state} ${locale} ${theme} ${width}`;
           expect(m.sideways, `${at}: sticks out sideways`).toEqual([]);
           expect(m.cut, `${at}: cut at the bottom`).toBe(false);
+          expect(m.overlap, `${at}: content under the button or above the sheet`).toEqual([]);
           expect(m.small, `${at}: tap targets under 44 px`).toEqual([]);
           if (locale === 'en') expect(m.text, `${at}: Russian text in English`).not.toMatch(/[а-яё]/i);
           await page.screenshot({ path: `test/artifacts/shots/${state}-${locale}-${theme}-${width}.png` });
@@ -138,4 +151,50 @@ for (const locale of ['ru', 'en']) {
       });
     }
   }
+}
+
+const press = (page: Page, name: string | RegExp): Promise<void> => page.getByRole('button', { name }).click();
+
+/** Экраны, которые есть только в панели Android. */
+const BANKS: Record<string, (page: Page) => Promise<void>> = {
+  banks: async (page) => press(page, PAY),
+  'banks-missing': async (page) => {
+    await press(page, PAY);
+    await press(page, 'Сбер');
+    await expect(page.locator('.ring')).toBeVisible();
+    await say(page, { type: 'open_failed' });
+  },
+  'banks-all': async (page) => {
+    await press(page, PAY);
+    await press(page, /Другой банк|Another bank/);
+  },
+  'waiting-bank': async (page) => {
+    await press(page, PAY);
+    await press(page, 'Сбер');
+    await expect(page.locator('.ring')).toBeVisible();
+  },
+};
+
+for (const locale of ['ru', 'en']) {
+  test.describe(`banks ${locale}`, () => {
+    test.use({ locale: locale === 'ru' ? 'ru-RU' : 'en-US', hasTouch: true });
+    for (const [state, reach] of Object.entries(BANKS)) {
+      test(`${state} ${locale} light`, async ({ page }, info) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await openSheet(page, info.testId);
+        await reach(page);
+        for (const [width, height] of [[320, 568], [360, 740], [390, 844], [800, 360]] as const) {
+          await page.setViewportSize({ width, height });
+          await page.waitForTimeout(800);
+          const m = await measure(page);
+          const at = `${state} ${locale} ${width}`;
+          expect(m.sideways, `${at}: sticks out sideways`).toEqual([]);
+          expect(m.cut, `${at}: cut at the bottom`).toBe(false);
+          expect(m.overlap, `${at}: content under the button or above the sheet`).toEqual([]);
+          expect(m.small, `${at}: tap targets under 44 px`).toEqual([]);
+          await page.screenshot({ path: `test/artifacts/shots/${state}-${locale}-light-${width}.png` });
+        }
+      });
+    }
+  });
 }

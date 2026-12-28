@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Back to the game</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; gap: 16px; padding: 24px; box-sizing: border-box; font: 18px/1.5 system-ui, sans-serif; text-align: center; background: #1d2433; color: #e8ecf4; }
+  a { display: none; padding: 16px 24px; border-radius: 12px; background: #2a75d8; color: #fff; text-decoration: none; font-weight: 600; }
+  a.android { display: block; }
+</style>
+</head>
+<body>
+<p>Оплата закончена, вернитесь в игру<br>The payment page is done, go back to the game</p>
+<!-- package: applicationId вашей игры для Android. -->
+<a id="go" href="intent://return#Intent;scheme=xhub-game;package=online.xhub.sdk.demo;end">Вернуться в игру</a>
+<script>
+  // Chrome может не пустить переход без касания, тогда остаётся кнопка.
+  var go = document.getElementById('go');
+  if (/Android/i.test(navigator.userAgent)) {
+    go.className = 'android';
+    location.href = go.href;
+  }
+</script>
+</body>
+</html>

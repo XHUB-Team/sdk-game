@@ -11,3 +11,7 @@ it('browser entry with styles and texts is at most 30 KB gzip', () => {
   expect(files.length).toBeGreaterThan(0);
   expect(total).toBeLessThanOrEqual(LIMIT_BYTES);
 });
+
+it('browser entry has no merchant secret header', () => {
+  expect(readFileSync(new URL('../dist/web/index.js', import.meta.url), 'utf8')).not.toMatch(/x-api-secret/i);
+});

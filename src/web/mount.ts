@@ -1,9 +1,10 @@
+import { lastBank, rememberBank, renderBanks, updateBanks } from './banks.js';
 import { clearBridgeHandlers, hasBridge, post, setBridgeHandlers, type BridgeHandlers } from './bridge.js';
-import { startFlow, type Flow, type PayTab } from './flow.js';
+import { startFlow, type Flow, type PayTab, type Screen } from './flow.js';
 import { createFrame } from './sheet.js';
 import { TEXTS } from './texts.js';
-import type { BuyResult, GameBackend, Locale, ProductDisplay, Theme } from './types.js';
-import { isAllowedPaymentUrl } from './urls.js';
+import type { Bank, BuyResult, GameBackend, Locale, OrderView, PayMethod, ProductDisplay, SheetEvent, SheetEventType, Theme } from './types.js';
+import { isAllowedPaymentUrl, stepUrl } from './urls.js';
 import { renderScreen, updatePick, type Actions } from './views.js';
 
 export interface MountOptions {
@@ -12,6 +13,8 @@ export interface MountOptions {
   theme?: Theme;
   container?: HTMLElement;
   extraOrigins?: string[];
+  /** Шаги окна для аналитики игры. Выдавать товар по ним нельзя: это подсказка, а не исход. */
+  onEvent?: (event: SheetEvent) => void;
 }
 
 export interface XHubSheet {
@@ -20,7 +23,8 @@ export interface XHubSheet {
   destroy(): void;
 }
 
-export function mountXHubSheet(opts: MountOptions): XHubSheet {
+/** `banks` передаёт только родная библиотека: она умеет открывать приложения банков. */
+export function mountXHubSheet(opts: MountOptions, banks?: readonly Bank[]): XHubSheet {
   const t = TEXTS[opts.locale ?? 'ru'];
   const theme = opts.theme ?? 'light';
   const bridge = hasBridge();
@@ -37,6 +41,9 @@ export function mountXHubSheet(opts: MountOptions): XHubSheet {
     close: () => frame.close(),
     setMethod: (m) => flow?.setMethod(m),
     pay: () => flow?.pay(),
+    pickBank: (bank) => flow?.pickBank(bank),
+    allBanks: () => flow?.allBanks(),
+    back: () => flow?.back(),
     reopen: () => flow?.reopen(),
     retry: () => flow?.retry(),
   };
@@ -51,9 +58,13 @@ export function mountXHubSheet(opts: MountOptions): XHubSheet {
 
   function render(): void {
     if (!flow || !product) return;
-    const view = flow.view;
-    if (shown && (view.screen === 'pick' || view.screen === 'opening') && updatePick(shown, view, t)) return;
-    shown = renderScreen(view, product, t, actions);
+    const { view } = flow;
+    const { screen } = view;
+    if (shown && (screen === 'pick' || screen === 'opening') && updatePick(shown, view, t)) return;
+    if (screen === 'banks' || screen === 'banks-all') {
+      if (shown && updateBanks(shown, view)) return;
+      shown = renderBanks(view, banks ?? [], t, actions);
+    } else shown = renderScreen(screen, view, product, t, actions);
     frame.show(shown);
   }
 
@@ -70,23 +81,43 @@ export function mountXHubSheet(opts: MountOptions): XHubSheet {
     else window.open(url, '_blank', 'noopener');
   }
 
+  /** Шаг окна: в X-Hub, мосту и игре. Обработчик игры окно не ждёт, его ошибка окно не ломает. */
+  function report(productId: string, type: SheetEventType, order: OrderView | null, details: { method?: PayMethod; screen?: Screen }): void {
+    const event: SheetEvent = { type, productId, ...(order ? { orderId: order.orderId } : {}), at: Date.now(), ...details };
+    const step = type === 'link_opened' || type === 'returned' || type === 'closed' ? stepUrl(order, type, details.screen, opts.extraOrigins) : null;
+    if (step) {
+      // В панели Android сеть странице закрыта (CSP): там этот же шаг по сообщению моста шлёт библиотека.
+      try {
+        navigator.sendBeacon?.(step);
+      } catch {
+        // Воронка не повод ронять окно.
+      }
+    }
+    if (bridge) post({ v: 1, type: 'event', event, ...(step ? { step } : {}) });
+    const onEvent = opts.onEvent;
+    if (onEvent) queueMicrotask(() => onEvent(event));
+  }
+
   function onVisibility(): void {
     if (document.visibilityState === 'visible') flow?.resume();
   }
   document.addEventListener('visibilitychange', onVisibility);
 
-  function buy(productId: string, display: ProductDisplay): Promise<BuyResult> {
+  function start(productId: string, display: ProductDisplay, orderId?: string): Promise<BuyResult> {
     if (destroyed) return Promise.resolve({ status: 'failed', reason: 'DESTROYED' });
-    if (flow) return Promise.resolve({ status: 'busy' });
+    if (flow) return Promise.resolve({ status: 'failed', reason: 'BUSY' });
     frame.setTheme(theme);
     product = display;
     flow = startFlow({
       backend: opts.backend,
       productId,
+      orderId,
+      banks: banks && { last: () => lastBank(banks), remember: rememberBank },
       isAllowedUrl: (url) => isAllowedPaymentUrl(url, opts.extraOrigins),
       openTab,
       openUrl,
       onPaid: (orderId) => bridge && post({ v: 1, type: 'paid', orderId }),
+      event: (type, order, details) => report(productId, type, order, details),
       render,
       now: () => Date.now(),
       isVisible: () => document.visibilityState === 'visible',
@@ -97,14 +128,20 @@ export function mountXHubSheet(opts: MountOptions): XHubSheet {
   }
 
   const handlers: BridgeHandlers = {
-    open: (productId, display) => flow || void buy(productId, display).then((result) => post({ v: 1, type: 'closed', result })),
+    open: (productId, display, orderId) => flow || void start(productId, display, orderId).then((result) => post({ v: 1, type: 'closed', result })),
     resume: () => flow?.resume(),
+    openFailed: () => flow?.openFailed(),
     close: () => frame.close(),
+    back() {
+      if (flow?.stepBack()) return true;
+      frame.close();
+      return false;
+    },
   };
   if (bridge) setBridgeHandlers(handlers);
 
   return {
-    buy,
+    buy: (productId, display) => start(productId, display),
     close: () => frame.close(),
     destroy() {
       destroyed = true;

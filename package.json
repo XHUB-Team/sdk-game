@@ -1,6 +1,6 @@
 {
   "name": "@x_hub/sdk-game",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "X-Hub payments for games: server client and in-game payment sheet",
   "keywords": [
     "x-hub",

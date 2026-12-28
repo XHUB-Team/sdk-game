@@ -17,10 +17,11 @@
 
 English | [Русский](README.ru.md)
 
-X-Hub payments for games, in TypeScript. One package, two entries:
+X-Hub payments for games. One npm package in TypeScript with two entries, and native libraries for Android and Unity:
 
 - `@x_hub/sdk-game/server`: your backend talks to the X-Hub API: payments, refunds, webhook check, order verdict. Keys live only here.
 - `@x_hub/sdk-game/web`: the payment sheet that slides over any game and sends the player to the X-Hub payment page.
+- `android/` and `unity/`: a native Android library and a Unity package over it. One call (`XHubPay.buy`, in Unity `XHubPay.Buy`) opens the sheet over the game and answers once: [android/README.md](android/README.md), [unity/README.md](unity/README.md).
 
 What the SDK does: creates the payment for an order, opens the X-Hub payment page, waits for the outcome, tells your backend whether an order is paid. What it does not do: deliver goods, keep purchase history, know your products or players. Delivery is yours, and only your backend decides it.
 
@@ -34,7 +35,7 @@ npm i @x_hub/sdk-game
 
 The package ships `dist`, `examples` and `skills`, so the examples and the agent skill named below are in `node_modules/@x_hub/sdk-game` too.
 
-Server entry: Node 20+. Web entry: browsers of the last two years, Android and iOS WebView, no dependencies, under 30 KB gzip.
+Server entry: Node 20+. Web entry: a browser or WebView (Chrome and Android WebView 87+, Safari 15.4+, Firefox 118+), no dependencies, under 30 KB gzip. Ready files of the Android library and the Unity package are on the [release page](https://github.com/XHUB-Team/sdk-game/releases/latest), they are not in npm.
 
 ## The path of one purchase
 
@@ -60,6 +61,7 @@ const payment = await xhub.createPayment({
   customer: { id: player.id, registeredAt: player.createdAt, phone: player.phone, email: player.email },
   successUrl: 'https://game.example.com/return',
   webhookUrl: 'https://game.example.com/xhub/webhook',
+  extra: { ttl_minutes: 15 },
 });
 
 try {
@@ -78,7 +80,7 @@ try {
 
 What the snippet does, in order:
 
-- `createPayment` runs in your `POST /orders/:id/pay`. The amount comes from your order, never from the game. `orderId` is sent as `external_id` and also derives the Idempotency-Key: the same `orderId` gives the same payment. The derivation is fixed for the life of the package, so a retry after an upgrade still finds the same payment. Save `payment.id`, `payment.payment_url` and `payment.expires_at` with the order.
+- `createPayment` runs in your `POST /orders/:id/pay`. The amount comes from your order, never from the game. `orderId` is sent as `external_id` and also derives the Idempotency-Key: the same `orderId` gives the same payment. The derivation is fixed for the life of the package, so a retry after an upgrade still finds the same payment. Save `payment.id`, `payment.payment_url` and `payment.expires_at` with the order. `ttl_minutes` starts the time to pay at once: without it an SBP link may be [deferred](https://docs.x-hub.online/en/payments/sbp/#sbp-deferred), `expires_at` is then 24 hours ahead and changes when the player opens the link, so the sheet would not know when the link expired.
 - The webhook endpoint verifies the signature on the raw body, then reads the payment itself instead of trusting the body.
 - A webhook without a `payment_id` (`paymentId` is `null`, for example a gateway status event) or for a payment that is not yours gets 200 and nothing else.
 - Only the verdict `paid` delivers.
@@ -104,6 +106,7 @@ Client options: `apiKey`, `apiSecret`, `baseUrls` (default `DEFAULT_BASE_URLS`: 
 | `getPayment(id)` | `GET /payments/:id` | |
 | `listPayments(query)` | `GET /payments` | `page`, `perPage`, `status`, `from`, `to`, `shopId`; there is no filter by `external_id`, keep the payment id with your order |
 | `getPaymentSbpLink(id)` | `GET /payments/:id/sbp-link` | string or `null`; off by default for every account, else `403 SBP_LINK_NOT_SUPPORTED` |
+| `getSbpLink(id)` | `GET /payments/:id/sbp-link` | the same link checked for the order field `sbpLink`: `https://qr.nspk.ru/...` or `null`, also `null` when the link is off for the account (403); other failures throw, read it again later |
 | `listPaymentMethods()` | `GET /payment-methods` | only with terminal selection enabled, else `403 METHOD_SELECTION_DISABLED` |
 | `createRefund(input)` | `POST /refunds` | `refundId` (sent as `external_id`, derives the Idempotency-Key), `paymentId`, `reason` (up to 500 characters, never shown to the player), optional `amountRub` for a partial refund, otherwise the whole remainder; the same `refundId` returns the same refund request |
 | `getRefund(id)` | `GET /refunds/:id` | the only place with `remaining_rub` |
@@ -131,15 +134,21 @@ const result = await sheet.buy('gems_100', { title: '100 gems', description: 'A 
 await refreshInventoryFromYourBackend();
 ```
 
-`mountXHubSheet` options: `backend` (required), `locale` (`'ru'` default, or `'en'`), `theme` (`'light'` default, `'dark'`, `'auto'`), `container` and `extraOrigins`. `container` is the game element (the canvas or its wrapper): the sheet takes its width and makes it `inert` while the sheet is shown; without it the sheet takes the page width. `result.status` is `'paid'`, `'closed'`, `'cancelled'`, `'failed'` or `'busy'`. Always refresh the inventory from your backend afterwards: the result is not the last word on the order.
+`mountXHubSheet` options: `backend` (required), `locale` (`'ru'` default, or `'en'`), `theme` (`'light'` default, `'dark'`, `'auto'`), `container`, `extraOrigins` and `onEvent`. `container` is the game element (the canvas or its wrapper): the sheet takes its width and makes it `inert` while the sheet is shown; without it the sheet takes the page width. `result.status` is `'paid'`, `'pending'`, `'closed'` or `'failed'`. Always refresh the inventory from your backend afterwards: the result is not the last word on the order.
 
-The sheet lives in its own Shadow DOM, so the game page does not reach its styles and the sheet does not leak into the page. It uses system fonts and has no dependencies. Esc, a tap on the dimmed area and a swipe down on the sheet close it. After a paid order the sheet closes itself in 5 s; a touch or a key stops the countdown.
+The sheet lives in its own Shadow DOM, so the game page does not reach its styles and the sheet does not leak into the page. It uses system fonts and has no dependencies. Esc, a tap on the dimmed area and a swipe down on the sheet close it. After a paid order success has no button and closes itself in 2 s; a tap on the dimmed area, Esc or a swipe on the handle closes it sooner.
 
 The sheet shows the price from your order, not from the game. "Pay" opens the X-Hub payment page in a new tab right in the tap; the page shows a QR code on a computer and the bank list on a phone. If the browser blocks the tab, the sheet shows "Open payment". The payment URL is opened only on `https` hosts of X-Hub and NSPK (`isAllowedPaymentUrl`); add your own with `extraOrigins`. The built-in hosts are `pay.x-hub.online`, `api.x-hub.online`, `api2.x-hub.online`, `api3.x-hub.online`, `app.x-hub.online`, `qr.nspk.ru` and `web.qr.nspk.ru`; the URL must be `https` with no port and no user or password. `extraOrigins` are full origins such as `https://pay.example.com`. The sheet checks the URL before it opens it or sends `open_url` to an engine, so the engine gets a checked address.
 
-`BuyResult`: `status` tells how the sheet ended, `orderId` is set when an order existed. `paid`: your backend saw the order paid. `closed`: not paid (`late_possible: true` when the payment could still arrive). `cancelled`: the player closed the sheet before it knew the outcome. `failed`: the sheet could not go on, `reason` says why: a `BackendError` code (`UNAUTHORIZED`, `PAYMENT_CREATE_FAILED`, `NETWORK`, ...), `BAD_PAYMENT_URL` (the payment link is not on an allowed host), `NOT_MOUNTED` (see the bridge) or `DESTROYED` (`buy` after `destroy`). `busy`: a sheet is already open. `sheet.close()` closes the open sheet like the player's tap; `sheet.destroy()` removes the sheet and its listeners, and every later `buy` answers `failed` with `DESTROYED`.
+`BuyResult`: `status` tells how the sheet ended, `orderId` is set when an order existed. `paid`: your backend saw the order paid. `pending`: a payment exists and may still arrive (the sheet was closed while waiting, the link expired, or the bank has not answered yet). `closed`: no money will come. `failed`: the sheet could not go on, `reason` says why: a `BackendError` code (`UNAUTHORIZED`, `PAYMENT_CREATE_FAILED`, `NETWORK`, ...), `NO_PAYMENT_METHODS`, `BAD_PAYMENT_URL` (the payment link is not on an allowed host), `NOT_MOUNTED` (see the bridge), `BUSY` (a sheet is already open) or `DESTROYED` (`buy` after `destroy`). `sheet.close()` closes the open sheet like the player's tap; `sheet.destroy()` removes the sheet and its listeners, and every later `buy` answers `failed` with `DESTROYED`.
 
-The sheet polls your backend every 2 s for the first 2 minutes, then every 5 s, and at once when the game tab is visible again. Before it gives up it asks the order once more, so a payment made while the game was in the background still counts. If the order comes back `closed` the sheet shows "not paid" but keeps polling until the deadline, and a payment that arrives in that time turns the screen to "paid". It stops 60 s after `expiresAt` (16 minutes without it) with `{ status: 'closed', late_possible: true }`; a `closed` order seen after `expiresAt` carries `late_possible` too. A payment can still arrive after that: check the player's open orders on your backend at the next game start or shop visit.
+`display.icon` is optional: `https` or `data:image/png|jpeg|webp;base64` up to 1 MB, shown as it is; without it the sheet draws its own bag.
+
+Leaving the sheet means leaving the purchase: every `buy` takes a new order and starts with the usual choice, the sheet never leads back into an old payment. The old payment expires by itself; if the player pays it after all, your backend delivers that order once, like any other. While the sheet is open, "Another bank or method" leads from the waiting screen back to the choice, and the payment is still watched. Another method takes a new order; before that the sheet reads the former one once, and if it is paid, shows "Paid" instead.
+
+`onEvent` of `mountXHubSheet` hears the steps of the sheet: `sheet_opened`, `method_chosen`, `pay_started`, `link_opened`, `returned`, `paid`, `closed` (with `screen`), each with `productId`, `orderId` when there is one and `at` in ms; `method_chosen`, `pay_started` and `link_opened` also carry `method`. The steps of an SBP payment also reach X-Hub for the payment window analytics; if the payment link is a bare bank link, give its X-Hub id as `paymentId` of the order. A bridge host may ignore the `event` message.
+
+The sheet polls your backend every 2 s for the first 2 minutes, then every 5 s, and at once when the game tab is visible again: then every second for 30 s. While an answer is on its way it does not ask again; if the player comes back to the game and the answer is 10 s late, it asks anew. Before it gives up it asks the order once more, so a payment made while the game was in the background still counts. If the order comes back `closed` the sheet shows "not paid" but keeps polling until the deadline, and a payment that arrives in that time turns the screen to "paid". It stops asking 60 s after `expiresAt` (16 minutes without it); the answer is then `{ status: 'pending' }`, and a `closed` order with an expired link answers `pending` too. A payment can still arrive after that: check the player's open orders on your backend at the next game start or shop visit.
 
 ## Your backend for the sheet
 
@@ -155,7 +164,7 @@ const backend: GameBackend = {
 };
 ```
 
-`method` is `sbp` or `card`. Each method returns the order above or throws. The sheet tells failures apart only by `BackendError.code` (the codes in the table below). Any other exception counts as `NETWORK`: "no connection" and "Retry".
+`method` is `sbp` or `card`. Each method returns the order described below or throws. The sheet tells failures apart only by `BackendError.code` (the codes in the table below). Any other exception counts as `NETWORK`: "no connection" and "Retry".
 
 | Request | Answer |
 |---|---|
@@ -169,14 +178,20 @@ An order is:
 
 ```json
 { "orderId": "...", "productId": "gems_100", "amountRub": "10.00", "state": "payment_pending",
-  "paymentUrl": "https://...", "expiresAt": "2026-12-09T12:15:00Z", "serverTime": "2026-12-09T12:00:00Z" }
+  "paymentUrl": "https://...", "sbpLink": "https://qr.nspk.ru/...", "expiresAt": "2026-12-09T12:15:00Z", "serverTime": "2026-12-09T12:00:00Z" }
 ```
+
+`methods` is optional: what this order can be paid with, `sbp` and `card`, in the order shown (take them from `listPaymentMethods`). One method: no picker; an empty list: payment unavailable; no field: both.
+
+`sbpLink` is optional: the bank link of an SBP payment. With it the Android and Unity sheet opens the bank the player tapped straight in its application. Read it with `getSbpLink` right after `createPayment`, keep it with the order and answer it from `pay` and `GET`; when the read failed, answer without it and read it again on the next `pay`. Without `sbpLink` the sheet opens `paymentUrl`, so SBP goes through the X-Hub payment page. X-Hub gives the link only to accounts that have it on: ask support. A web page does not use this field.
+
+`POST /orders` always makes a new order. `pay` comes again for the same order when the player returns or picks another bank: read its payment first, then answer the stored payment, or the paid order, not an error. Pass an address on your backend that ends with `/return` as `successUrl`: the page there opens the Android game, see [examples/node/return.html](examples/node/return.html).
 
 `serverTime` is optional: your clock when you made the answer. With it the sheet counts how long the link lives on your clock, not on the player's device clock, which may be hours off. Without it the sheet uses the device clock at the moment the order arrived, and a link that looks expired the moment it was created is taken as a wrong device clock (the sheet then waits the 16 minutes it waits without `expiresAt`). Send it.
 
 `state` is one of `new`, `payment_pending`, `paid`, `delivered`, `closed`, `refunded`. The sheet ends with "paid" on `paid` or `delivered`, with "not paid" on `closed` or `refunded`.
 
-The sheet only reads your order, so `GET /orders/:orderId` has to keep it current: for an order in `payment_pending`, and for an expired one, read the payment from X-Hub with `checkOrderPayment` before you answer, deliver on `paid`, and move `state` by the verdict. A webhook may be late or never come, and the sheet asks every 2 s per open sheet, so keep the read cheap. The example does exactly this (`sync` in [examples/node](examples/node/server.ts)).
+The sheet only reads your order, so `GET /orders/:orderId` has to keep it current: for an order in `payment_pending`, and for an expired one (once a minute is enough), read the payment from X-Hub with `checkOrderPayment` before you answer, deliver on `paid`, and move `state` by the verdict. A webhook may be late or never come, and the sheet asks up to once a second per open sheet, so keep the read cheap: X-Hub allows 60 reads a minute per API key for all your players together. The example does exactly this (`sync` and `paymentReads` in [examples/node](examples/node/server.ts)).
 
 | Verdict | Order `state` |
 |---|---|
@@ -193,13 +208,17 @@ A refusal is any non-2xx answer with `{ "error": "<CODE>", "message": "..." }`:
 | `UNKNOWN_PRODUCT` | no such product | unavailable |
 | `ALREADY_OWNED` | a one-time product the player has | unavailable |
 | `TOO_MANY_ORDERS` | your rate limit | unavailable |
-| `ORDER_CLOSED` | the order cannot be paid any more | not paid |
+| `ORDER_CLOSED` | the order cannot be paid any more | the sheet takes a new order once by itself; refused again: not paid |
 | `PAYMENT_CREATE_FAILED` | X-Hub refused the payment | unavailable |
 | `PAYMENT_STATUS_UNKNOWN` | X-Hub did not answer: the payment may exist | no connection, "Retry" repeats `pay` |
 | `UNAUTHORIZED` (or any 401, 403) | bad session | unavailable (through the engine bridge the 401 or 403 must reach the sheet, see the bridge) |
 | any other code, 5xx, no answer | | no connection, "Retry" |
 
+The sheet stores nothing about orders. On `GET /orders/:orderId` answer 404 to an order of another player: the sheet takes a 404 on `GET` as a closed order.
+
 ## Game engines: the WebView bridge
+
+A native Android game or Unity does not need the bridge: see [android](android/README.md) and [unity](unity/README.md).
 
 In an engine WebView the player token stays in the engine. Set `window.XHubHost = { post(json) { ... } }` before `mountXHubSheet` and pass `backend: bridgeGameBackend()`. Messages carry `v: 1`.
 
@@ -209,9 +228,11 @@ Engine to sheet, `window.XHubSheet.deliver(msg)`:
 
 | Message | Meaning |
 |---|---|
-| `{ v: 1, type: 'open', productId, display: { title, description } }` | open the sheet |
+| `{ v: 1, type: 'open', productId, display: { title, description, icon? }, orderId? }` | open the sheet. With `orderId` the sheet continues that order instead of creating a new one: for an engine that was killed while the player was at the bank |
 | `{ v: 1, type: 'reply', id, ok, status, body }` | answer to a `request`, within 20 s of it (later replies are dropped and the sheet already shows "no connection"; keep the engine's own HTTP timeout below that). `body` is the order, or `{ error, message }` when `ok` is false, or `null` with no answer. `status` is the HTTP status of your backend: send it, a 401 or 403 then means a bad session whatever the body says. Without `status` only `{ "error": "UNAUTHORIZED" }` does. `ok: true` with a body that is not an order counts as no connection |
-| `{ v: 1, type: 'resume' }` | the game is in the foreground again: poll now |
+| `{ v: 1, type: 'resume' }` | the player is back, in the game or from the bank page: the sheet asks at once and every second for 30 s |
+| `{ v: 1, type: 'back' }` | the system Back: one step back on the bank screens, otherwise the sheet closes |
+| `{ v: 1, type: 'open_failed' }` | the bank application did not open, the sheet shows the banks again. Only for an engine that opens bank applications, as the Android library does |
 | `{ v: 1, type: 'close' }` | close the sheet |
 
 Sheet to engine, `window.XHubHost.post(JSON.stringify(msg))`:
@@ -221,6 +242,7 @@ Sheet to engine, `window.XHubHost.post(JSON.stringify(msg))`:
 | `{ v: 1, type: 'request', id, action: 'create' \| 'pay' \| 'get', body }` | call your backend (`body`: `productId`, or `orderId` and `method`) and `reply` with the same `id` |
 | `{ v: 1, type: 'open_url', url }` | open the payment page in the system browser. The sheet has already checked the host (built-in list and your `extraOrigins`), so no check is needed here; a second one must use the same list or it blocks your own `extraOrigins` |
 | `{ v: 1, type: 'paid', orderId }` | your backend saw the order paid |
+| `{ v: 1, type: 'event', event, step? }` | a step of the sheet, `event` as in `onEvent`. `step` is set when the sheet reports the step to X-Hub; the page sends it itself, so the engine may ignore the message |
 | `{ v: 1, type: 'closed', result }` | the sheet closed with this `BuyResult`; also the answer to an `open` after `destroy()`: `{ status: 'failed', reason: 'NOT_MOUNTED' }` |
 
 A Unity WebGL sketch is in [examples/unity](examples/unity/README.md).
@@ -276,9 +298,9 @@ On `rejected` (400, 404, 409, 422, `502 PROVIDER_ERROR`) the same request will f
 
 ### Late payments and the check at game start
 
-- The sheet stops waiting 60 s after the link expires and returns `closed` with `late_possible`. The bank can still confirm later: an `expired` payment in X-Hub can turn `paid`.
+- The sheet stops asking 60 s after the link expires and then answers `pending`. The bank can still confirm later: an `expired` payment in X-Hub can turn `paid`.
 - So the game asks your backend about the player's open orders at every start and every shop visit, and your backend reads the payment of every order that waits or expired (`checkOrderPayment`) and delivers on `paid`.
-- After `closed`, `cancelled`, `failed` or a lost connection the game shows what the backend says, not what the sheet said.
+- After `closed`, `pending`, `failed` or a lost connection the game shows what the backend says, not what the sheet said.
 
 ### Real phone and email of the player
 

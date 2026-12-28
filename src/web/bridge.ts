@@ -1,9 +1,12 @@
 import type { BridgeIn, BridgeOut, ProductDisplay } from './types.js';
 
 export interface BridgeHandlers {
-  open(productId: string, display: ProductDisplay): void;
+  open(productId: string, display: ProductDisplay, orderId?: string): void;
   resume(): void;
+  openFailed(): void;
   close(): void;
+  /** true: окно шагнуло назад, false: шагать некуда, оно закрывается. */
+  back(): boolean;
 }
 
 const pending = new Map<number, (ok: boolean, body: unknown, status: number | undefined) => void>();
@@ -18,11 +21,13 @@ export function post(msg: BridgeOut): void {
   window.XHubHost?.post(JSON.stringify(msg));
 }
 
-function deliver(msg: BridgeIn): void {
+function deliver(msg: BridgeIn): boolean | void {
   if (msg?.v !== 1) return;
   if (msg.type === 'reply') return pending.get(msg.id)?.(msg.ok, msg.body, msg.status);
-  if (msg.type === 'open') return handlers ? handlers.open(msg.productId, msg.display) : refuseOpen();
+  if (msg.type === 'open') return handlers ? handlers.open(msg.productId, msg.display, msg.orderId) : refuseOpen();
   if (msg.type === 'resume') return handlers?.resume();
+  if (msg.type === 'open_failed') return handlers?.openFailed();
+  if (msg.type === 'back') return handlers?.back();
   if (msg.type === 'close') return handlers?.close();
 }
 

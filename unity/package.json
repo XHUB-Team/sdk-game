@@ -1,0 +1,12 @@
+{
+  "name": "online.xhub.sdk",
+  "version": "0.3.0",
+  "displayName": "X-Hub Pay",
+  "description": "One buy call: the payment sheet, the payment page and the answer to the game",
+  "unity": "2022.3",
+  "author": { "name": "X-Hub" },
+  "license": "MIT",
+  "dependencies": { "com.unity.modules.androidjni": "1.0.0" },
+  "samples": [{ "displayName": "Shop", "description": "Buys one product from your button", "path": "Samples~/Shop" }],
+  "files": ["Runtime", "Runtime.meta", "Samples~", "package.json.meta", "README.md", "README.md.meta"]
+}

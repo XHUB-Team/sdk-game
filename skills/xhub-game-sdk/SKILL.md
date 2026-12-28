@@ -1,6 +1,6 @@
 ---
 name: xhub-game-sdk
-description: Use when adding X-Hub in-game purchases to a game with the @x_hub/sdk-game TypeScript package - the payment sheet over a web or WebGL game (mountXHubSheet, httpGameBackend, bridgeGameBackend, the WebView bridge for Unity and other engines), the merchant game backend (createXHubClient, createPayment, verifyWebhook, checkOrderPayment), order verdicts, delivering goods once, late payments, sandbox testing.
+description: Use when adding X-Hub in-game purchases to a game with the @x_hub/sdk-game TypeScript package - the payment sheet over a web or WebGL game (mountXHubSheet, httpGameBackend, bridgeGameBackend, the WebView bridge for Unity and other engines), the merchant game backend (createXHubClient, createPayment, verifyWebhook, checkOrderPayment), order verdicts, delivering goods once, the native Android library and Unity package (XHubPay.buy), late payments, sandbox testing.
 ---
 
 # X-Hub game SDK
@@ -8,7 +8,7 @@ description: Use when adding X-Hub in-game purchases to a game with the @x_hub/s
 `@x_hub/sdk-game` is one TypeScript package with two entries. The game never talks to X-Hub and never holds keys: it talks to the merchant backend, and only the backend talks to X-Hub.
 
 - `@x_hub/sdk-game/server` (Node 20+): `createXHubClient` (payments, refunds, sandbox), `DEFAULT_BASE_URLS`, `verifyWebhook`, `checkOrderPayment`, `orderVerdict`, `PAYMENT_STATUSES`, `XHubError`, `XHubWebhookError`, and the types of inputs and answers (`CreatePaymentInput`, `Payment`, `Refund`, `Page`, `OrderVerdict`, ...).
-- `@x_hub/sdk-game/web` (browser, WebView): `mountXHubSheet` (returns `buy`, `close`, `destroy`), `httpGameBackend`, `bridgeGameBackend`, `isAllowedPaymentUrl`, `BackendError`, and the types `GameBackend`, `OrderView`, `BuyResult`, `BridgeIn`, `BridgeOut`, `MountOptions`, ...
+- `@x_hub/sdk-game/web` (browser, WebView): `mountXHubSheet` (returns `buy`, `close`, `destroy`), `httpGameBackend`, `bridgeGameBackend`, `isAllowedPaymentUrl`, `BackendError`, and the types `GameBackend`, `OrderView`, `BuyResult`, `BridgeIn`, `BridgeOut`, `MountOptions`, `SheetEvent`, ...
 
 The package does not deliver goods, keep purchase history or know products and players. The integrator writes the backend: catalog, orders, delivery.
 
@@ -22,7 +22,8 @@ Paths are relative to the root of the package repository; X-Hub docs are at http
 | Backend endpoints the sheet calls, order shape, error codes | `README.md`, "Your backend for the sheet" |
 | A working backend to copy from | `examples/node/server.ts` |
 | A page with the sheet | `examples/web/index.html` |
-| Unity or another engine WebView | `README.md`, "Game engines: the WebView bridge"; `examples/unity/README.md` |
+| A native Android or Unity game: one call `XHubPay.buy` | `android/README.md`, `unity/README.md` (GitHub, not in npm) |
+| Unity WebGL or another engine WebView | `README.md`, "Game engines: the WebView bridge"; `examples/unity/README.md` |
 | `XHubError` kinds and what to do | `README.md`, "Errors of the server entry" |
 | Rules with reasons | `README.md`, "Best practices" |
 | Payment fields, customer data | X-Hub `payments/create/`, `payments/client-data/` |
@@ -34,10 +35,10 @@ Paths are relative to the root of the package repository; X-Hub docs are at http
 ## Steps
 
 1. Backend: a server-side catalog with prices as strings (`"170.00"`); orders bound to the player; `POST /orders`, `POST /orders/:id/pay`, `GET /orders/:id` answering the order shape from the README (with `serverTime`), refusals as `{ error, message }`.
-2. `pay` calls `createPayment` with `orderId`, the amount from the order, `method` (`sbp`, `card`, or `sberpay`; the sheet offers `sbp` and `card`), `description`, the player as `customer` (id, registration date, phone, email), `successUrl`, `webhookUrl` (all required, a missing one throws `kind: 'input'`); stores `payment.id`, `payment_url`, `expires_at`; answers `paymentUrl` and `expiresAt`.
-3. Webhook endpoint: `verifyWebhook` on the raw body, find the order by `paymentId`, `checkOrderPayment`, deliver on `paid`.
-4. `GET /orders/:id` and a game-start endpoint re-read the payment of waiting and expired orders the same way: the sheet sees only your order, so `GET /orders/:id` must call `checkOrderPayment` itself and move `state` (the table is in the README), it cannot wait for the webhook.
-5. Game: `mountXHubSheet({ backend: httpGameBackend({ baseUrl, getToken }), container })`, `sheet.buy(productId, { title, description })`, then refresh the inventory from the backend whatever the result.
+2. `pay` calls `createPayment` with `orderId`, the amount from the order, `method` (`sbp`, `card`, or `sberpay`; the sheet offers `sbp` and `card`), `description`, the player as `customer: { id, registeredAt, phone, email }`, `successUrl` (for Android an address on your game server that ends with `/return`, see `android/README.md`), `webhookUrl` (all required, a missing one throws `kind: 'input'`), and `extra: { ttl_minutes: 15 }` (without it an SBP link may be deferred: `expires_at` is 24 hours ahead and changes when the player opens it); stores `payment.id`, `payment_url`, `expires_at`; for `sbp` also `sbpLink` from `getSbpLink(payment.id)` (not read: retry on the next `pay`). With `sbpLink` the Android sheet opens the bank app at once, without it the page. A repeated `pay` answers the stored payment.
+3. Webhook endpoint: `verifyWebhook({ rawBody, headers, secret })` on the raw body, find the order by `paymentId`, `checkOrderPayment(client, { paymentId, orderId, amountRub })`, deliver on `paid`.
+4. `GET /orders/:id` and a game-start endpoint re-read the payment of waiting and expired orders the same way: the sheet sees only your order, so `GET /orders/:id` must call `checkOrderPayment` itself and move `state` (the table is in the README), it cannot wait for the webhook. `POST /orders` always makes a new order, with the optional `methods`.
+5. Web game: `mountXHubSheet({ backend: httpGameBackend({ baseUrl, getToken }), container })`, `sheet.buy(productId, { title, description })`. Android: `XHubPay.configure(serverUrl, token)`, `XHubPay.buy(activity, productId, display, callback)`; Unity: `XHubPay.Configure(serverUrl, token)`, `XHubPay.Buy(productId, display, done)`; no sheet of your own. The answer is `paid`, `pending`, `closed` or `failed`; then refresh the inventory from the backend whatever it is. `display.icon` shows the product image; `onEvent` (web) or `XHubPay.onEvent` (Android) hears the steps of the sheet.
 6. Test in the sandbox (`xh_test_` keys): paid, failed, expired, two webhooks, X-Hub unreachable during the webhook.
 
 ## Rules
@@ -49,9 +50,9 @@ Paths are relative to the root of the package repository; X-Hub docs are at http
 - `createPayment` throws `kind: 'unknown'` (timeout, network, 429, 5xx except `502 PROVIDER_ERROR`, which is `rejected`): keep the order and repeat `createPayment` with the same `orderId` and the same body, including `method`. Same `orderId` means same Idempotency-Key and the same payment, never a second one. Answer the sheet `PAYMENT_STATUS_UNKNOWN`.
 - `kind: 'rejected'` or `'auth'`: do not repeat unchanged. A new attempt for a payment needs a new order.
 - Verdict `foreign`: the payment does not match the order (other `external_id` or amount); deliver nothing.
-- Late payments are real: an expired link can still be paid. The sheet may end with `closed` and `late_possible: true`; the game asks the backend about open orders at every start and shop visit.
+- Late payments are real: an expired link can still be paid. The sheet answers `pending` when a payment may still arrive; the game asks the backend about open orders at every start and shop visit.
 - Send the player's real phone and email when you have them, the same `customer.id` for one player and the account registration date, not the payment time.
-- Client methods: `createPayment`, `getPayment`, `listPayments` (no filter by `external_id`), `getPaymentSbpLink`, `listPaymentMethods`, `createRefund`, `getRefund`, `listRefunds`, `cancelRefund`, `expireSandboxPayment`. `getPaymentSbpLink` and `listPaymentMethods` answer 403 unless the account has the feature on.
+- Client methods: `createPayment`, `getPayment`, `listPayments` (no filter by `external_id`), `getSbpLink`, `listPaymentMethods`, `createRefund`, `getRefund`, `listRefunds`, `cancelRefund`, `expireSandboxPayment`. Both `getSbpLink` (`null`) and `listPaymentMethods` (403) need the feature on for the account.
 - `verifyWebhook` returns `webhookId` (the same on every redelivery: drop repeats by it), `event`, `paymentId` (`null` without a payment).
 - Do not change the client's addresses: it already moves to reserve X-Hub addresses on network failures with the same key.
 - In an engine WebView: set `window.XHubHost` before `mountXHubSheet`, pass `bridgeGameBackend()`, send nothing to `window.XHubSheet` before the sheet is mounted, answer every `request` within 20 s with a `reply` of the same `id` and the HTTP `status`, open `open_url` in the system browser (the sheet has already checked the host).
@@ -64,6 +65,4 @@ Paths are relative to the root of the package repository; X-Hub docs are at http
 - Игра не говорит с X-Hub и не хранит ключи: с X-Hub говорит только бэкенд мерчанта (`createXHubClient`), игра говорит с бэкендом через окно оплаты (`mountXHubSheet`).
 - Цена только из каталога на бэкенде. Товар выдаётся только по вердикту `paid` от `checkOrderPayment`, один раз на `orderId`.
 - Вебхук: `verifyWebhook` по сырому телу; 401 на `XHubWebhookError`, 200 после записи, 503 если платёж не прочитать.
-- На `kind: 'unknown'` повторяйте `createPayment` с тем же `orderId` и телом; на `rejected` и `auth` не повторяйте без изменений.
-- Поздние платежи возможны: при каждом запуске игры и заходе в магазин проверяйте открытые заказы игрока на бэкенде.
 - В WebView движка задайте `window.XHubHost` до `mountXHubSheet` и передайте `bridgeGameBackend()`.

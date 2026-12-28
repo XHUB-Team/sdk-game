@@ -31,6 +31,20 @@ describe('httpGameBackend', () => {
     ]);
   });
 
+  it('methods keep only sbp and card in server order', async () => {
+    const order = { ...ORDER, methods: ['recurring', 'card', 'sberpay', 'sbp', 'card'] };
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(order), { status: 200 }));
+    const backend = httpGameBackend({ baseUrl: 'https://g.test', getToken: () => 'tok' });
+    expect((await backend.createOrder('p')).methods).toEqual(['card', 'sbp']);
+  });
+
+  it('tells an order the player does not have from a lost connection', async () => {
+    vi.stubGlobal('fetch', async () => new Response('{"error":"ORDER_NOT_FOUND"}', { status: 404 }));
+    const backend = httpGameBackend({ baseUrl: 'https://g.test', getToken: () => 'tok' });
+    await expect(backend.getOrder('o')).rejects.toMatchObject({ code: 'ORDER_CLOSED' });
+    await expect(backend.createOrder('p')).rejects.toMatchObject({ code: 'NETWORK' });
+  });
+
   it('a hanging getToken ends with NETWORK after the same timeout as the request', async () => {
     vi.useFakeTimers();
     const fetchSpy = vi.fn();

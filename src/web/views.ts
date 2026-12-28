@@ -1,6 +1,6 @@
-import type { FlowView } from './flow.js';
+import type { FlowView, Screen } from './flow.js';
 import { formatRub, type Texts } from './texts.js';
-import type { PayMethod, ProductDisplay } from './types.js';
+import type { Bank, PayMethod, ProductDisplay } from './types.js';
 import { titleLetters } from './graphemes.js';
 
 type Child = Node | string | null | false | undefined;
@@ -16,7 +16,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = 
   return el;
 }
 
-function svg(markup: string, className?: string): Element {
+export function svg(markup: string, className?: string): Element {
   const tpl = document.createElement('template');
   tpl.innerHTML = markup;
   const el = tpl.content.firstElementChild as Element;
@@ -39,12 +39,12 @@ export interface Actions {
   close(): void;
   setMethod(method: PayMethod): void;
   pay(): void;
+  pickBank(bank: Bank): void;
+  allBanks(): void;
+  back(): void;
   reopen(): void;
   retry(): void;
 }
-
-const SUCCESS_AUTOCLOSE_DELAY_MS = 1800;
-const SUCCESS_AUTOCLOSE_MS = 5000;
 
 function button(cls: string, text: string, onClick: () => void): HTMLButtonElement {
   const b = h('button', { type: 'button', class: cls }, text);
@@ -52,28 +52,74 @@ function button(cls: string, text: string, onClick: () => void): HTMLButtonEleme
   return b;
 }
 
-function art(): HTMLElement {
-  return h('span', { class: 'art' }, svg(ICON_ITEM));
+const ICON_MAX_BYTES = 1024 * 1024;
+const ICON_TIMEOUT_MS = 3_000;
+const DATA_ICON = /^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]*={0,2})$/;
+const SUCCESS_HOLD_MS = 2_000;
+const SUCCESS_RING = '<svg viewBox="0 0 72 72" fill="none"><circle cx="36" cy="36" r="34" stroke="currentColor" stroke-width="2.5"/></svg>';
+
+/** Картинка от игры: https или data: PNG, JPEG, WebP до 1 МБ. Другое окно не грузит. */
+export function isIcon(icon: unknown): icon is string {
+  if (typeof icon !== 'string') return false;
+  if (icon.startsWith('https://')) return true;
+  const b64 = DATA_ICON.exec(icon)?.[1];
+  if (b64 === undefined) return false;
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.floor((b64.length * 3) / 4) - padding <= ICON_MAX_BYTES;
+}
+
+/** Картинка товара в рамке, как есть, с обрезкой по центру. Нет, негодная, битая или 3 с без ответа: значок сумки. */
+function art(icon?: string): HTMLElement {
+  const box = h('span', { class: 'art' });
+  const bag = (): void => box.replaceChildren(svg(ICON_ITEM));
+  if (!isIcon(icon)) {
+    bag();
+    return box;
+  }
+  const img = h('img', { src: icon, alt: '', decoding: 'async' });
+  const timer = setTimeout(() => {
+    if (!img.complete || img.naturalWidth === 0) bag();
+  }, ICON_TIMEOUT_MS);
+  img.addEventListener('load', () => clearTimeout(timer), { once: true });
+  img.addEventListener('error', () => (clearTimeout(timer), bag()), { once: true });
+  box.append(img);
+  return box;
 }
 
 function methodMark(method: PayMethod): Element {
   return svg(method === 'sbp' ? SBP_MARK : MIR_MARK, method === 'sbp' ? 'sbp-mark' : 'mir-mark');
 }
 
+/** Логотип банка, без картинки кружок с первой буквой. */
+export function bankLogo(bank: Bank, lazy = false): HTMLElement {
+  if (bank.logo) return h('span', { class: 'bank-logo', 'aria-hidden': 'true' }, h('img', { src: bank.logo, alt: '', decoding: 'async', loading: lazy && 'lazy' }));
+  const letter = [...bank.name].find((ch) => /[\p{L}\p{N}]/u.test(ch))?.toUpperCase();
+  return h('span', { class: 'bank-logo letter', 'aria-hidden': 'true' }, letter);
+}
+
+export function closeButton(t: Texts, actions: Actions): HTMLElement {
+  const close = h('button', { type: 'button', class: 'icon-button', 'aria-label': t.close }, svg(ICON_CLOSE));
+  close.addEventListener('click', () => actions.close());
+  return close;
+}
+
 function screen(t: Texts, actions: Actions, line: HTMLElement, foot: HTMLElement): HTMLElement {
   line.dataset.stagger = '0';
   foot.dataset.stagger = '1';
-  const close = h('button', { type: 'button', class: 'icon-button', 'aria-label': t.close }, svg(ICON_CLOSE));
-  close.addEventListener('click', () => actions.close());
-  return h('div', { class: 'view' }, close, h('div', { class: 'body', 'data-drag': true }, line), foot);
+  return h('div', { class: 'view' }, closeButton(t, actions), h('div', { class: 'body', 'data-drag': true }, line), foot);
 }
 
-function noticeLine(mark: HTMLElement, title: Node | string, note: string, noteClass = 'note'): HTMLElement {
-  return h('div', { class: 'line line-start', role: 'status' }, mark, h('div', { class: 'copy' }, h('p', { class: 'title' }, title), h('p', { class: noteClass }, note)));
+function noticeLine(mark: HTMLElement, title: string, note: string): HTMLElement {
+  return h('div', { class: 'line line-start', role: 'status' }, mark, h('div', { class: 'copy' }, h('p', { class: 'title' }, title), h('p', { class: 'note' }, note)));
+}
+
+/** Пусто, когда выбирать не из чего: способ один. */
+function pickerKey(view: FlowView): string {
+  return view.methods.length < 2 ? '' : view.methods.join(',');
 }
 
 function methods(view: FlowView, t: Texts, actions: Actions): HTMLElement {
-  const order = ['sbp', 'card'] as const;
+  const order = view.methods;
   const group = h('div', { class: 'methods', role: 'radiogroup', 'aria-label': t.methods, 'data-stagger': 1, 'data-pos': order.indexOf(view.method) });
   group.append(h('div', { class: 'thumb', 'aria-hidden': 'true' }));
   for (const m of order) {
@@ -98,7 +144,7 @@ function setPayButton(pay: HTMLButtonElement, view: FlowView, t: Texts): void {
 
 export function updatePick(el: HTMLElement, view: FlowView, t: Texts): boolean {
   const pay = el.querySelector<HTMLButtonElement>('.pay');
-  if (!pay) return false;
+  if (!pay || el.dataset.methods !== pickerKey(view)) return false;
   setPayButton(pay, view, t);
   return true;
 }
@@ -108,16 +154,17 @@ function pick(view: FlowView, product: ProductDisplay, t: Texts, actions: Action
   const pay = h('button', { type: 'button', class: 'primary pay', 'data-stagger': 2 });
   setPayButton(pay, view, t);
   pay.addEventListener('click', () => actions.pay());
-  const close = h('button', { type: 'button', class: 'icon-button', 'aria-label': t.close }, svg(ICON_CLOSE));
-  close.addEventListener('click', () => actions.close());
-  const stack = h('div', { class: 'stack' }, h('div', { class: 'product', 'data-stagger': 0 }, art(), text), methods(view, t, actions));
-  return h('div', { class: 'view' }, close, h('div', { class: 'body', 'data-drag': true }, stack), pay);
+  const key = pickerKey(view);
+  const stack = h('div', { class: 'stack' }, h('div', { class: 'product', 'data-stagger': 0 }, art(product.icon), text), key !== '' && methods(view, t, actions));
+  return h('div', { class: 'view', 'data-methods': key }, closeButton(t, actions), h('div', { class: 'body', 'data-drag': true }, stack), pay);
 }
 
 function waiting(view: FlowView, t: Texts, actions: Actions): HTMLElement {
-  const mark = h('span', { class: 'wait', 'aria-hidden': 'true' }, h('span', { class: 'ring' }), methodMark(view.method));
-  const line = h('div', { class: 'line', role: 'status' }, mark, h('p', { class: 'text' }, t.waiting));
-  return screen(t, actions, line, h('div', { class: 'actions' }, button('primary', t.reopen, actions.reopen), button('secondary', t.backToGame, actions.close)));
+  const { bank } = view;
+  const mark = h('span', { class: 'wait', 'aria-hidden': 'true' }, h('span', { class: 'ring' }), bank ? bankLogo(bank) : methodMark(view.method));
+  const line = h('div', { class: 'line', role: 'status' }, mark, h('p', { class: 'text' }, view.returned ? t.confirming : bank ? t.waitingBank(bank.short) : t.waiting));
+  const reopen = button('primary', bank ? t.reopenBank(bank.short) : t.reopen, actions.reopen);
+  return screen(t, actions, line, h('div', { class: 'actions' }, reopen, button('secondary', t.otherWay, actions.back)));
 }
 
 function letters(text: string): HTMLElement {
@@ -130,29 +177,32 @@ function letters(text: string): HTMLElement {
   return line;
 }
 
+/** Успех без кнопки: картинка в кольце, «Оплачено» по буквам и название товара; окно само закрывается через 2 с. */
 function success(product: ProductDisplay, t: Texts, actions: Actions): HTMLElement {
-  const dots = h('span', { class: 'dots' });
-  for (let i = 0; i < 8; i++) dots.append(h('span'));
-  const mark = h('span', { class: 'wait done', 'aria-hidden': 'true' }, svg(DONE_RING, 'done-ring'), h('span', { class: 'wave' }), dots, art(), h('span', { class: 'badge ok' }, svg(ICON_CHECK)));
-  const back = button('primary autoclose', t.backToGame, actions.close);
-  back.style.setProperty('--autoclose', `${SUCCESS_AUTOCLOSE_MS}ms`);
-  back.style.setProperty('--autoclose-delay', `${SUCCESS_AUTOCLOSE_DELAY_MS}ms`);
-  const view = screen(t, actions, noticeLine(mark, letters(product.title), t.successNote, 'note rise'), back);
-  const timer = setTimeout(() => {
+  const sparks = h('span', { class: 'sparks' });
+  for (let i = 0; i < 10; i++) sparks.append(h('span'));
+  const mark = h(
+    'span',
+    { class: 'burst', 'aria-hidden': 'true' },
+    svg(SUCCESS_RING, 'burst-ring'),
+    h('span', { class: 'burst-wave' }),
+    sparks,
+    art(product.icon),
+    h('span', { class: 'burst-badge' }, svg(ICON_CHECK)),
+  );
+  const line = h('div', { class: 'success', role: 'status' }, mark, h('p', { class: 'success-title' }, letters(t.paid)), h('p', { class: 'success-note' }, product.title));
+  line.dataset.stagger = '0';
+  const view = h('div', { class: 'view', 'data-short': true }, h('div', { class: 'body' }, line));
+  setTimeout(() => {
     if (view.isConnected) actions.close();
-  }, SUCCESS_AUTOCLOSE_DELAY_MS + SUCCESS_AUTOCLOSE_MS);
-  const stop = (): void => {
-    clearTimeout(timer);
-    back.dataset.stopped = '';
-  };
-  view.addEventListener('pointerdown', stop, { once: true });
-  view.addEventListener('keydown', stop, { once: true });
+  }, SUCCESS_HOLD_MS);
   return view;
 }
 
-export function renderScreen(view: FlowView, product: ProductDisplay, t: Texts, actions: Actions): HTMLElement {
+/** Экраны банков в banks.ts. */
+export function renderScreen(name: Exclude<Screen, 'banks' | 'banks-all'>, view: FlowView, product: ProductDisplay, t: Texts, actions: Actions): HTMLElement {
   const neutral = (icon: string): HTMLElement => h('span', { class: 'mark neutral' }, svg(icon));
-  switch (view.screen) {
+  switch (name) {
     case 'pick':
     case 'opening':
       return pick(view, product, t, actions);
@@ -163,7 +213,7 @@ export function renderScreen(view: FlowView, product: ProductDisplay, t: Texts, 
     case 'success':
       return success(product, t, actions);
     case 'closed': {
-      const mark = h('span', { class: 'wait done failed shake', 'aria-hidden': 'true' }, svg(DONE_RING, 'done-ring'), art(), h('span', { class: 'badge bad' }, svg(ICON_FAIL)));
+      const mark = h('span', { class: 'wait done failed shake', 'aria-hidden': 'true' }, svg(DONE_RING, 'done-ring'), art(product.icon), h('span', { class: 'badge bad' }, svg(ICON_FAIL)));
       return screen(t, actions, noticeLine(mark, t.closedTitle, t.closedNote), button('primary', t.tryAgain, actions.retry));
     }
     case 'timeout':

@@ -1,0 +1,37 @@
+name: Bug / Ошибка
+description: Something in the SDK does not work / Что-то в SDK не работает
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This tracker is public: do not paste API keys, secrets or players' personal data.
+        Трекер публичный: не вставляйте ключи API, секреты и персональные данные игроков.
+  - type: input
+    id: version
+    attributes:
+      label: SDK version / Версия SDK
+      placeholder: 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform / Платформа
+      placeholder: Android 14, iOS 17, Chrome, Node.js 22
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Engine / Движок
+      placeholder: Unity 6, Godot 4, HTML5, none
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps / Шаги
+      description: What you did, what you expected and what happened / Что сделали, что ждали и что получили
+    validations:
+      required: true

@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -16,8 +16,18 @@ interface FakeXHub {
   created: CreatePaymentInput[];
   status: string;
   readFails: number;
+  reads: number;
+  methods?: Record<string, unknown>[];
+  methodsError?: Error;
+  methodsReads: number;
+  expiresAt?: string;
+  sbpLink: string | null;
+  linkFails: number;
+  linkReads: string[];
   createPayment(input: CreatePaymentInput): Promise<Payment>;
   getPayment(id: string): Promise<Payment>;
+  getSbpLink(id: string): Promise<string | null>;
+  listPaymentMethods(): Promise<Record<string, unknown>[]>;
 }
 
 function fakeXHub(): FakeXHub {
@@ -26,17 +36,37 @@ function fakeXHub(): FakeXHub {
     created: [],
     status: 'pending',
     readFails: 0,
+    reads: 0,
+    methodsReads: 0,
+    sbpLink: null,
+    linkFails: 0,
+    linkReads: [],
     async createPayment(input) {
       fake.created.push(input);
       last = input;
       return payment('pending');
     },
     async getPayment() {
+      fake.reads++;
       if (fake.readFails > 0) {
         fake.readFails--;
         throw new XHubError({ kind: 'unknown', status: 0, code: 'NETWORK', message: 'down' });
       }
       return payment(fake.status);
+    },
+    async getSbpLink(id) {
+      fake.linkReads.push(id);
+      if (fake.linkFails > 0) {
+        fake.linkFails--;
+        throw new XHubError({ kind: 'unknown', status: 0, code: 'NETWORK', message: 'down' });
+      }
+      return fake.sbpLink;
+    },
+    async listPaymentMethods() {
+      fake.methodsReads++;
+      if (fake.methodsError) throw fake.methodsError;
+      if (!fake.methods) throw new XHubError({ kind: 'auth', status: 403, code: 'METHOD_SELECTION_DISABLED', message: 'off' });
+      return fake.methods;
     },
   };
   const payment = (status: string): Payment => ({
@@ -46,6 +76,7 @@ function fakeXHub(): FakeXHub {
     amount_rub: last!.amountRub,
     external_id: last!.orderId,
     payment_url: 'https://pay.x-hub.online/p/pay_1',
+    expires_at: fake.expiresAt,
   });
   return fake;
 }
@@ -66,7 +97,9 @@ async function listen(over: Partial<AppDeps> = {}): Promise<string> {
 beforeEach(async () => {
   xhub = fakeXHub();
   dataFile = join(mkdtempSync(join(tmpdir(), 'xhub-example-')), 'data.json');
-  base = await listen();
+  // Каждое обращение к часам на 2 секунды позже прежнего: чтения в тестах всегда свежие.
+  let tick = 0;
+  base = await listen({ now: () => (tick += 2_000) });
 });
 
 afterEach(async () => {
@@ -118,6 +151,11 @@ describe('example backend', () => {
     expect(xhub.created.map((c) => c.amountRub)).toEqual(['10.00']);
   });
 
+  it('sends its own time to pay, so the link is not deferred for a day', async () => {
+    await pendingOrder();
+    expect(xhub.created[0]!.extra).toEqual({ ttl_minutes: 15 });
+  });
+
   it('a product id that is a prototype key is an unknown product', async () => {
     const token = await player();
     for (const productId of ['constructor', '__proto__', 'toString']) {
@@ -161,10 +199,13 @@ describe('example backend', () => {
   });
 
   it('E5: an expired order paid later is delivered on the next check', async () => {
+    let t = 1_000_000;
+    base = await listen({ now: () => t });
     const { token, orderId } = await pendingOrder();
     xhub.status = 'expired';
     expect((await call('GET', `/api/orders/${orderId}`, token)).body.state).toBe('closed');
     xhub.status = 'paid';
+    t += 60_000;
     expect(await gems(token)).toBe(100);
     expect((await call('GET', `/api/orders/${orderId}`, token)).body.state).toBe('delivered');
   });
@@ -201,7 +242,7 @@ describe('example backend', () => {
       });
       expect(head).toMatch(/^HTTP\/1\.1 (400|404) /);
     }
-    expect((await call('GET', '/return')).status).toBe(200);
+    expect((await fetch(`${base}/return`)).status).toBe(200);
   });
 
   it('a missing static file is 404, not a crash', async () => {
@@ -209,7 +250,7 @@ describe('example backend', () => {
     const url = await listen({ staticFiles: { '/sdk/web.js': ['text/javascript', gone] } });
     const res = await fetch(`${url}/sdk/web.js`);
     expect(res.status).toBe(404);
-    expect((await call('GET', '/return')).status).toBe(200);
+    expect((await fetch(`${base}/return`)).status).toBe(200);
   });
 
   it('a body over 16 KB is refused while it is still being sent', async () => {
@@ -257,9 +298,11 @@ describe('example backend', () => {
 
   it('an order closed as expired is read only within a day', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
+    base = await listen({ now: Date.now });
     const { token } = await pendingOrder();
     xhub.status = 'expired';
     await gems(token);
+    vi.setSystemTime(Date.now() + 60_000);
     let reads = 0;
     const read = xhub.getPayment;
     xhub.getPayment = async (id) => (reads++, read(id));
@@ -272,15 +315,15 @@ describe('example backend', () => {
 
   it('open orders are read in parallel, not one after another', async () => {
     const token = await player();
-    for (let i = 0; i < 5; i++) {
-      const order = await call('POST', '/api/orders', token, { productId: 'gems_100' });
+    for (const productId of ['gems_100', 'gems_550', 'gems_1200']) {
+      const order = await call('POST', '/api/orders', token, { productId });
       await call('POST', `/api/orders/${order.body.orderId}/pay`, token, { method: 'sbp' });
     }
     const read = xhub.getPayment;
     xhub.getPayment = async (id) => (await new Promise((r) => setTimeout(r, 200)), read(id));
     const started = Date.now();
     await gems(token);
-    expect(Date.now() - started).toBeLessThan(600);
+    expect(Date.now() - started).toBeLessThan(500);
   });
 
   it('a product removed from the catalog delivers nothing and keeps the order open for a retry', async () => {
@@ -460,5 +503,220 @@ describe('example backend', () => {
     const order = (await call('GET', `/api/orders/${orderId}`, token)).body;
     expect(Date.parse(order.serverTime)).toBeGreaterThanOrEqual(before - 1);
     expect(Date.parse(order.serverTime)).toBeLessThanOrEqual(Date.now() + 1);
+  });
+
+  const create = (token: string, productId = 'gems_100') => call('POST', '/api/orders', token, { productId });
+  const sbp = (token: string, orderId: string) => call('POST', `/api/orders/${orderId}/pay`, token, { method: 'sbp' });
+  const read = (token: string, orderId: string) => call('GET', `/api/orders/${orderId}`, token);
+  const card = (min: string) => ({ method_id: 'm2', payment_method: 'card', min_amount_rub: min, max_amount_rub: '1000000.00' });
+  const fast = { method_id: 'm1', payment_method: 'sbp', min_amount_rub: '5.00', max_amount_rub: '1000000.00' };
+
+  it('every purchase is a new order', async () => {
+    const { token, orderId } = await pendingOrder();
+    const again = await create(token);
+    expect(again).toMatchObject({ status: 201, body: { state: 'new' } });
+    expect(again.body.orderId).not.toBe(orderId);
+    expect(again.body).not.toHaveProperty('paymentUrl');
+    await sbp(token, again.body.orderId);
+    expect(xhub.created.map((c) => c.orderId)).toEqual([orderId, again.body.orderId]);
+  });
+
+  it('both paid orders are delivered once', async () => {
+    const payments = new Map<string, Payment>();
+    xhub.createPayment = async (input) => {
+      const id = `pay_${payments.size + 1}`;
+      payments.set(id, { id, status: 'pending', rawStatus: 'pending', amount_rub: input.amountRub, external_id: input.orderId, payment_url: `https://pay.x-hub.online/p/${id}` });
+      return payments.get(id)!;
+    };
+    xhub.getPayment = async (id) => payments.get(id)!;
+    const { token } = await pendingOrder();
+    await sbp(token, (await create(token)).body.orderId);
+    for (const payment of payments.values()) payment.status = 'paid';
+    expect([...payments.keys()]).toEqual(['pay_1', 'pay_2']);
+    for (const id of ['pay_1', 'pay_2', 'pay_1', 'pay_2']) expect(await webhook(id)).toBe(200);
+    expect(await gems(token)).toBe(200);
+  });
+
+  it('an SBP order carries the bank link, read from X-Hub once', async () => {
+    xhub.sbpLink = 'https://qr.nspk.ru/AS1';
+    const token = await player();
+    const { orderId } = (await create(token)).body;
+    expect((await sbp(token, orderId)).body.sbpLink).toBe('https://qr.nspk.ru/AS1');
+    expect((await sbp(token, orderId)).body.sbpLink).toBe('https://qr.nspk.ru/AS1');
+    expect((await read(token, orderId)).body.sbpLink).toBe('https://qr.nspk.ru/AS1');
+    expect(xhub.linkReads).toEqual(['pay_1']);
+  });
+
+  it('the bank link is read again when it was missing', async () => {
+    xhub.sbpLink = 'https://qr.nspk.ru/AS1';
+    xhub.linkFails = 1;
+    const token = await player();
+    const { orderId } = (await create(token)).body;
+    const first = await sbp(token, orderId);
+    expect(first).toMatchObject({ status: 200, body: { state: 'payment_pending', paymentUrl: 'https://pay.x-hub.online/p/pay_1' } });
+    expect(first.body).not.toHaveProperty('sbpLink');
+    expect((await sbp(token, orderId)).body.sbpLink).toBe('https://qr.nspk.ru/AS1');
+    expect(xhub.created).toHaveLength(1);
+  });
+
+  it('a card order and a closed order ask for no bank link', async () => {
+    const token = await player();
+    const byCard = (await create(token)).body.orderId;
+    await call('POST', `/api/orders/${byCard}/pay`, token, { method: 'card' });
+    expect(xhub.linkReads).toEqual([]);
+    const { orderId } = (await create(token)).body;
+    await sbp(token, orderId);
+    xhub.status = 'failed';
+    expect((await sbp(token, orderId)).body.state).toBe('closed');
+    expect(xhub.linkReads).toHaveLength(1);
+  });
+
+  it('every order answer carries the payment id', async () => {
+    const token = await player();
+    const created = await create(token);
+    expect(created.body).not.toHaveProperty('paymentId');
+    const { orderId } = created.body;
+    expect((await sbp(token, orderId)).body.paymentId).toBe('pay_1');
+    expect((await read(token, orderId)).body.paymentId).toBe('pay_1');
+  });
+
+  it('pay on a paid order answers it instead of ORDER_CLOSED', async () => {
+    const { token, orderId } = await pendingOrder();
+    xhub.status = 'paid';
+    expect(await sbp(token, orderId)).toMatchObject({ status: 200, body: { state: 'delivered' } });
+    expect(await sbp(token, orderId)).toMatchObject({ status: 200, body: { state: 'delivered' } });
+    expect(await gems(token)).toBe(100);
+    expect(xhub.created).toHaveLength(1);
+  });
+
+  it('pay on an order that X-Hub has closed answers the closed order, the next pay is refused', async () => {
+    const { token, orderId } = await pendingOrder();
+    xhub.status = 'failed';
+    expect(await sbp(token, orderId)).toMatchObject({ status: 200, body: { state: 'closed' } });
+    expect(await sbp(token, orderId)).toMatchObject({ status: 409, body: { error: 'ORDER_CLOSED' } });
+    expect(xhub.created).toHaveLength(1);
+  });
+
+  it('polling one order does not read X-Hub on every request', async () => {
+    let t = 1_000_000;
+    base = await listen({ now: () => t });
+    const { token, orderId } = await pendingOrder();
+    for (let i = 0; i < 10; i++) expect((await read(token, orderId)).body.state).toBe('payment_pending');
+    expect(xhub.reads).toBe(1);
+    t += 2_000;
+    await read(token, orderId);
+    expect(xhub.reads).toBe(2);
+  });
+
+  it('an expired order is read once a minute and leaves the reads to the live one; a webhook delivers it at once', async () => {
+    let t = 1_000_000;
+    base = await listen({ now: () => t });
+    const { token } = await pendingOrder();
+    xhub.status = 'expired';
+    await gems(token);
+    const before = xhub.reads;
+    for (let i = 0; i < 19; i++) {
+      t += 3_000;
+      await gems(token);
+    }
+    expect(xhub.reads - before).toBe(0);
+    t += 3_000;
+    await gems(token);
+    expect(xhub.reads - before).toBe(1);
+    xhub.status = 'paid';
+    expect(await gems(token)).toBe(0);
+    expect(await webhook()).toBe(200);
+    expect(await gems(token)).toBe(100);
+  });
+
+  it('near the limit of X-Hub the reads get rarer, then stop; a webhook still reads', async () => {
+    let t = 1_000_000;
+    base = await listen({ now: () => t });
+    const { token, orderId } = await pendingOrder();
+    const readAt = async (ms: number) => {
+      const before = xhub.reads;
+      t = ms;
+      await read(token, orderId);
+      return xhub.reads - before;
+    };
+    for (let i = 0; i < 40; i++) await webhook();
+    expect(xhub.reads).toBe(40);
+    expect(await readAt(1_002_000)).toBe(0);
+    expect(await readAt(1_010_000)).toBe(1);
+    for (let i = 0; i < 14; i++) await webhook();
+    expect(xhub.reads).toBe(55);
+    expect(await readAt(1_030_000)).toBe(0);
+    expect(await webhook()).toBe(200);
+    expect(xhub.reads).toBe(56);
+    expect(await readAt(1_071_000)).toBe(1);
+  });
+
+  it('a read that failed is not kept', async () => {
+    base = await listen({ now: () => 1_000_000 });
+    const { token, orderId } = await pendingOrder();
+    xhub.readFails = 1;
+    await read(token, orderId);
+    xhub.status = 'paid';
+    expect((await read(token, orderId)).body.state).toBe('delivered');
+    expect(xhub.reads).toBe(2);
+  });
+
+  it('methods of an order come from X-Hub in its order', async () => {
+    xhub.methods = [card('5.00'), fast, { ...fast, method_id: 'm3', payment_method: 'recurring' }, { ...fast, method_id: 'm4' }];
+    const token = await player();
+    const order = await create(token);
+    expect(order.body.methods).toEqual(['card', 'sbp']);
+    expect((await sbp(token, order.body.orderId)).body.methods).toEqual(['card', 'sbp']);
+    expect((await read(token, order.body.orderId)).body.methods).toEqual(['card', 'sbp']);
+    expect((await create(token)).body.methods).toEqual(['card', 'sbp']);
+  });
+
+  it('an account without method selection gets an order without methods', async () => {
+    const token = await player();
+    const order = await create(token);
+    expect(order.status).toBe(201);
+    expect(order.body).not.toHaveProperty('methods');
+    expect((await create(token, 'gems_550')).body).not.toHaveProperty('methods');
+    expect(xhub.methodsReads).toBe(1);
+  });
+
+  it('a method whose limits exclude the amount is not offered', async () => {
+    xhub.methods = [fast, card('100.00')];
+    const token = await player();
+    expect((await create(token)).body.methods).toEqual(['sbp']);
+    expect((await create(token, 'gems_1200')).body.methods).toEqual(['sbp', 'card']);
+  });
+
+  it('the list of methods is read once in 5 minutes, and a failed refresh keeps the last one', async () => {
+    let t = 1_000_000;
+    base = await listen({ now: () => t });
+    xhub.methods = [fast];
+    const token = await player();
+    expect((await create(token)).body.methods).toEqual(['sbp']);
+    t += 5 * 60_000 - 1;
+    xhub.methods = [card('5.00')];
+    expect((await create(token)).body.methods).toEqual(['sbp']);
+    expect(xhub.methodsReads).toBe(1);
+    t += 1;
+    expect((await create(token)).body.methods).toEqual(['card']);
+    expect(xhub.methodsReads).toBe(2);
+    t += 5 * 60_000;
+    xhub.methodsError = new XHubError({ kind: 'unknown', status: 0, code: 'NETWORK', message: 'down' });
+    expect(await create(token)).toMatchObject({ status: 201, body: { methods: ['card'] } });
+  });
+
+  it('no methods and no cache answers 503', async () => {
+    xhub.methodsError = new XHubError({ kind: 'unknown', status: 0, code: 'NETWORK', message: 'down' });
+    const token = await player();
+    expect(await create(token)).toEqual({ status: 503, body: { error: 'PAYMENT_METHODS_UNAVAILABLE' } });
+    expect(xhub.created).toEqual([]);
+    expect(JSON.parse(readFileSync(dataFile, 'utf8')).orders).toEqual({});
+  });
+
+  it('/return is a page that opens the game', async () => {
+    const res = await fetch(`${base}/return`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/html');
+    expect(await res.text()).toContain('scheme=xhub-game;package=');
   });
 });

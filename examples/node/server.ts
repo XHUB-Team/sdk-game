@@ -8,6 +8,7 @@ import {
   checkOrderPayment,
   createXHubClient,
   verifyWebhook,
+  type Payment,
   type PaymentMethod,
   type XHubClient,
 } from '@x_hub/sdk-game/server';
@@ -22,17 +23,18 @@ interface Player { id: string; createdAt: string; phone: string; email: string; 
 interface Order {
   orderId: string; playerId: string; productId: string; amountRub: string;
   state: 'new' | 'payment_pending' | 'delivered' | 'closed' | 'refunded';
-  method?: PaymentMethod; paymentId?: string; paymentUrl?: string; expiresAt?: string; deliveredAt?: string;
-  expiredAt?: string;
+  method?: PaymentMethod; paymentId?: string; paymentUrl?: string; sbpLink?: string; expiresAt?: string; deliveredAt?: string;
+  expiredAt?: string; methods?: ('sbp' | 'card')[];
 }
 interface Data { players: Record<string, Player>; tokens: Record<string, string>; orders: Record<string, Order> }
 
 export interface AppDeps {
-  client: Pick<XHubClient, 'createPayment' | 'getPayment'>;
+  client: Pick<XHubClient, 'createPayment' | 'getPayment' | 'getSbpLink' | 'listPaymentMethods'>;
   webhookSecret: string;
   publicUrl: string;
   dataFile: string;
   staticFiles?: Record<string, [string, URL]>;
+  now?: () => number;
 }
 
 class HttpError extends Error {
@@ -42,18 +44,66 @@ class HttpError extends Error {
 
 const LATE_PAYMENT_WINDOW_MS = 24 * 3_600_000;
 const BODY_LIMIT = 16_384;
+const PAY_MINUTES = 15;
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const STATIC: Record<string, [string, URL]> = {
   '/': ['text/html', new URL('../web/index.html', import.meta.url)],
   '/sdk/web.js': ['text/javascript', new URL('../../dist/web/index.js', import.meta.url)],
+  '/return': ['text/html; charset=utf-8', new URL('./return.html', import.meta.url)],
 };
+
+/**
+ * Чтения X-Hub с бережью: платёж свеж 2 с, после 40 чтений за минуту 10 с, после 55 берётся прочитанный раньше.
+ * Платёж истёкшего заказа (`rare`) свеж минуту: поздняя оплата редка, о ней сразу скажет вебхук.
+ */
+function paymentReads(client: Pick<XHubClient, 'getPayment'>, now: () => number) {
+  const recent = new Map<string, { at: number; payment: Promise<Payment> }>();
+  const taken: number[] = [];
+  return (id: string, fresh = false, rare = false): Promise<Payment> => {
+    const at = now();
+    while (taken.length > 0 && at - taken[0]! >= 60_000) taken.shift();
+    for (const [key, one] of recent) if (at - one.at >= 60_000) recent.delete(key);
+    const last = recent.get(id);
+    const keep = rare ? 60_000 : taken.length < 40 ? 2_000 : 10_000;
+    if (!fresh && last && (taken.length >= 55 || at - last.at < keep)) return last.payment;
+    taken.push(at);
+    const payment = client.getPayment(id);
+    recent.set(id, { at, payment });
+    payment.catch(() => recent.get(id)?.payment === payment && recent.delete(id));
+    return payment;
+  };
+}
+
+/** Способы оплаты из X-Hub для суммы. undefined: выбор способа у аккаунта не включён, окно предложит свои два. */
+function paymentMethods(client: Pick<XHubClient, 'listPaymentMethods'>, now: () => number) {
+  let cached: { at: number; list: Record<string, unknown>[] | null } | null = null;
+  return async (amountRub: string): Promise<('sbp' | 'card')[] | undefined> => {
+    if (!cached || now() - cached.at >= 5 * 60_000) {
+      try {
+        cached = { at: now(), list: await client.listPaymentMethods() };
+      } catch (error) {
+        if (error instanceof XHubError && error.code === 'METHOD_SELECTION_DISABLED') cached = { at: now(), list: null };
+        else if (!cached) throw error;
+      }
+    }
+    if (!cached.list) return undefined;
+    const amount = Number(amountRub);
+    const fits = cached.list.filter(
+      (t) => amount >= Number(t.min_amount_rub ?? 0) && amount <= Number(t.max_amount_rub ?? Infinity),
+    );
+    return [...new Set(fits.map((t) => t.payment_method))].filter((m): m is 'sbp' | 'card' => m === 'sbp' || m === 'card');
+  };
+}
 
 export function createApp(deps: AppDeps) {
   const data: Data = existsSync(deps.dataFile)
     ? JSON.parse(readFileSync(deps.dataFile, 'utf8'))
     : { players: {}, tokens: {}, orders: {} };
   const staticFiles = deps.staticFiles ?? STATIC;
+  const now = deps.now ?? Date.now;
+  const read = paymentReads(deps.client, now);
+  const methodsFor = paymentMethods(deps.client, now);
   const payLocks = new Map<string, Promise<unknown>>();
   const save = () => (writeFileSync(`${deps.dataFile}.tmp`, JSON.stringify(data)), renameSync(`${deps.dataFile}.tmp`, deps.dataFile));
 
@@ -72,13 +122,13 @@ export function createApp(deps: AppDeps) {
 
   const view = (o: Order) => ({
     orderId: o.orderId, productId: o.productId, amountRub: o.amountRub, state: o.state,
-    paymentUrl: o.paymentUrl, expiresAt: o.expiresAt,
-    serverTime: new Date().toISOString(),
+    paymentId: o.paymentId, paymentUrl: o.paymentUrl, sbpLink: o.sbpLink,
+    expiresAt: o.expiresAt, methods: o.methods, serverTime: new Date().toISOString(),
   });
 
-  async function sync(order: Order): Promise<void> {
+  async function sync(order: Order, fresh = false): Promise<void> {
     if (!order.paymentId) return;
-    const { verdict, payment } = await checkOrderPayment(deps.client, {
+    const { verdict, payment } = await checkOrderPayment({ getPayment: (id) => read(id, fresh, order.state === 'closed') }, {
       paymentId: order.paymentId, orderId: order.orderId, amountRub: order.amountRub,
     });
     if (verdict === 'paid' && !order.deliveredAt && order.state !== 'refunded') {
@@ -116,11 +166,20 @@ export function createApp(deps: AppDeps) {
     return { token };
   }
 
-  function createOrder(player: Player, body: Record<string, unknown>) {
+  async function createOrder(player: Player, body: Record<string, unknown>) {
     const productId = String(body.productId);
     const product = Object.hasOwn(CATALOG, productId) ? CATALOG[productId] : undefined;
     if (!product) throw new HttpError(400, 'UNKNOWN_PRODUCT');
-    const order: Order = { orderId: randomUUID(), playerId: player.id, productId, amountRub: product.amountRub, state: 'new' };
+    let methods: ('sbp' | 'card')[] | undefined;
+    try {
+      methods = await methodsFor(product.amountRub);
+    } catch {
+      throw new HttpError(503, 'PAYMENT_METHODS_UNAVAILABLE');
+    }
+    const order: Order = {
+      orderId: randomUUID(), playerId: player.id, productId, amountRub: product.amountRub, state: 'new',
+      ...(methods && { methods }),
+    };
     data.orders[order.orderId] = order;
     save();
     return view(order);
@@ -137,8 +196,26 @@ export function createApp(deps: AppDeps) {
     }
   }
 
+  /** Ссылка СБП для банков в окне. Не прочиталась: заказ отвечает без неё, следующий `pay` читает снова. */
+  async function readSbpLink(order: Order): Promise<void> {
+    if (order.method !== 'sbp' || order.state !== 'payment_pending' || order.sbpLink) return;
+    try {
+      const link = await deps.client.getSbpLink(order.paymentId!);
+      if (!link) return;
+      order.sbpLink = link;
+      save();
+    } catch (error) {
+      console.warn(`bank link of ${order.orderId} is not read: ${error instanceof XHubError ? error.code : error}`);
+    }
+  }
+
   async function pay(order: Order, player: Player, body: Record<string, unknown>) {
-    if (order.state === 'payment_pending') return view(order);
+    if (order.state === 'payment_pending') {
+      await syncOpen(order);
+      await readSbpLink(order);
+      return view(order);
+    }
+    if (order.state === 'delivered') return view(order);
     if (order.state !== 'new') throw new HttpError(409, 'ORDER_CLOSED');
     if (body.method !== 'sbp' && body.method !== 'card') throw new HttpError(400, 'BAD_METHOD');
     order.method ??= body.method;
@@ -152,12 +229,12 @@ export function createApp(deps: AppDeps) {
         customer: { id: player.id, registeredAt: player.createdAt, phone: player.phone, email: player.email },
         successUrl: `${deps.publicUrl}/return`,
         webhookUrl: `${deps.publicUrl}/webhook`,
+        extra: { ttl_minutes: PAY_MINUTES },
       });
       Object.assign(order, {
         state: 'payment_pending', paymentId: payment.id, paymentUrl: payment.payment_url, expiresAt: payment.expires_at,
       });
       save();
-      return view(order);
     } catch (error) {
       if (error instanceof XHubError && error.kind === 'unknown') throw new HttpError(503, 'PAYMENT_STATUS_UNKNOWN');
       if (order.state === 'new') order.state = 'closed';
@@ -165,6 +242,8 @@ export function createApp(deps: AppDeps) {
       console.warn(`payment for ${order.orderId} refused: ${error instanceof XHubError ? error.code : error}`);
       throw new HttpError(502, 'PAYMENT_CREATE_FAILED');
     }
+    await readSbpLink(order);
+    return view(order);
   }
 
   async function webhook(raw: Buffer, req: IncomingMessage): Promise<number> {
@@ -178,7 +257,7 @@ export function createApp(deps: AppDeps) {
     const order = Object.values(data.orders).find((o) => paymentId && o.paymentId === paymentId);
     if (!order) return 200;
     try {
-      await sync(order);
+      await sync(order, true);
     } catch {
       return 503;
     }
@@ -197,7 +276,7 @@ export function createApp(deps: AppDeps) {
       await Promise.all(Object.values(data.orders).filter((o) => o.playerId === player.id).map(syncOpen));
       return [200, { gems: player.gems }];
     }
-    if (req.method === 'POST' && path === '/api/orders') return [201, createOrder(playerOf(req), body())];
+    if (req.method === 'POST' && path === '/api/orders') return [201, await createOrder(playerOf(req), body())];
     if (req.method === 'POST' && m?.[2]) {
       const player = playerOf(req);
       const order = orderOf(m[1]!, player);
@@ -209,7 +288,6 @@ export function createApp(deps: AppDeps) {
       await syncOpen(order);
       return [200, view(order)];
     }
-    if (req.method === 'GET' && path === '/return') return [200, { message: 'Payment page closed, go back to the game' }];
     return [404, { error: 'NOT_FOUND' }];
   }
 

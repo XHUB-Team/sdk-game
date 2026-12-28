@@ -5,16 +5,42 @@ on:
     tags: ['v*']
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
-  publish:
-    # Trusted publishing and provenance work only on GitHub-hosted runners.
+  native:
+    if: github.repository == 'XHUB-Team/sdk-game'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - name: Build and test the Android library, pack the files of the release page
+        run: bash scripts/pack-release.sh "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/native"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/native/
+          if-no-files-found: error
+  publish:
+    needs: native
+    # npm trusts this file only in the public repository.
+    if: github.repository == 'XHUB-Team/sdk-game'
+    # Trusted publishing and provenance work only on GitHub-hosted runners.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -37,3 +63,19 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       - run: npm publish --provenance --access public
+  page:
+    needs: publish
+    if: github.repository == 'XHUB-Team/sdk-game'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+      - name: Create the release page with the ready files
+        # There is no checkout here, so gh cannot read the repository from git.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md xhub-sdk-*.aar online.xhub.sdk-*.tgz

@@ -1,3 +1,5 @@
+import { createServer, type RequestListener } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type CreatePaymentInput, XHubError, createXHubClient } from '../../src/server/index.js';
 import { uuidV5 } from '../../src/server/uuid.js';
@@ -87,6 +89,30 @@ afterEach(() => {
 describe('uuidV5', () => {
   it('matches the RFC 4122 reference value', () => {
     expect(uuidV5('python.org', '6ba7b810-9dad-11d1-80b4-00c04fd430c8')).toBe('886313e1-3b8a-5372-9b90-0c9aee199e5d');
+  });
+});
+
+describe('redirect', () => {
+  it('is not followed: the keys stay with the address they were sent to', async () => {
+    const listen = async (handler: RequestListener) => {
+      const server = createServer(handler).listen(0, '127.0.0.1');
+      await new Promise((resolve) => server.once('listening', resolve));
+      return { server, port: (server.address() as AddressInfo).port };
+    };
+    let reached = 0;
+    const other = await listen((_, res) => {
+      reached++;
+      res.end(JSON.stringify(PAYMENT));
+    });
+    const api = await listen((_, res) => res.writeHead(307, { location: `http://localhost:${other.port}/` }).end());
+    try {
+      const xhub = createXHubClient({ apiKey: 'k', apiSecret: 's', baseUrls: [`http://127.0.0.1:${api.port}`] });
+      expect(await failure(xhub.getPayment('pay_1'))).toMatchObject({ kind: 'unknown', code: 'NETWORK' });
+      expect(reached).toBe(0);
+    } finally {
+      api.server.close();
+      other.server.close();
+    }
   });
 });
 
@@ -262,6 +288,32 @@ describe('other endpoints', () => {
     expect(await client().getPaymentSbpLink('pay_1')).toBeNull();
     expect(await failure(client().getPaymentSbpLink('pay_1'))).toMatchObject({ kind: 'auth', code: 'SBP_LINK_NOT_SUPPORTED' });
     expect(calls[0]!.url).toBe('https://a.test/api/v1/payments/pay_1/sbp-link');
+  });
+
+  it('getSbpLink returns the NSPK link of the payment', async () => {
+    const calls = fakeFetch(json(200, { sbp_link: 'https://qr.nspk.ru/AS1?type=02&sum=17000&cur=RUB' }));
+    expect(await client().getSbpLink('pay_1')).toBe('https://qr.nspk.ru/AS1?type=02&sum=17000&cur=RUB');
+    expect(calls[0]!.url).toBe('https://a.test/api/v1/payments/pay_1/sbp-link');
+  });
+
+  it('a refused bank link is null', async () => {
+    fakeFetch(json(403, { error: { code: 'SBP_LINK_NOT_SUPPORTED', message: 'off' } }));
+    expect(await client().getSbpLink('pay_1')).toBeNull();
+  });
+
+  it.each([null, 'https://evil.example/AS1', 'http://qr.nspk.ru/AS1', 'https://qr.nspk.ru.evil.example/AS1', 'https://qr.nspk.ru/AS 1', 'javascript:1'])(
+    'a link that is not an NSPK one is null: %s',
+    async (sbp_link) => {
+      fakeFetch(json(200, { sbp_link }));
+      expect(await client().getSbpLink('pay_1')).toBeNull();
+    },
+  );
+
+  it('getSbpLink throws every other error: the link may come on the next try', async () => {
+    fakeFetch(json(500, {}), json(404, { error: { code: 'PAYMENT_NOT_FOUND', message: 'no' } }), json(401, { error: { code: 'UNAUTHORIZED', message: 'no' } }));
+    expect(await failure(client().getSbpLink('pay_1'))).toMatchObject({ kind: 'unknown', status: 500 });
+    expect(await failure(client().getSbpLink('pay_1'))).toMatchObject({ code: 'PAYMENT_NOT_FOUND' });
+    expect(await failure(client().getSbpLink('pay_1'))).toMatchObject({ kind: 'auth', status: 401 });
   });
 
   it('listPaymentMethods returns the array', async () => {

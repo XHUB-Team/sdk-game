@@ -2,7 +2,7 @@
 
 English | [Русский](README.ru.md)
 
-**Example, not supported.** It shows the shape of an engine integration; the C# file is not built in CI, only the jslib is covered by a test. There is no Unity SDK: copy what you need and own it.
+**Example, not supported.** It shows the shape of an engine integration; the C# file is not built in CI, only the jslib is covered by a test. For an Android build use the package in [unity/](../../unity/README.md); this sketch is for Unity WebGL over the bridge: copy what you need and own it.
 
 What it does: the game holds the player token, the sheet runs on the WebGL page. The sheet asks for backend calls with `request`, `XHubPay.cs` makes them with the token and answers with `reply`. The sheet never sees the token.
 
@@ -46,13 +46,13 @@ XHubPay.Buy("gems_100", "100 gems", "A small pouch", result =>
 });
 ```
 
-`Init` takes the root of your backend (the one `examples/node` serves under `/api`) and the player session token. `Buy` opens the sheet; the result is not the last word: on `closed` or `failed` ask your backend again later. `"paid"` means your backend saw the payment: take the goods from your backend, not from this result. `Close()` closes the sheet.
+`Init` takes the root of your backend (the one `examples/node` serves under `/api`) and the player session token. `Buy` opens the sheet; the result is not the last word: on `pending`, `closed` or `failed` ask your backend again later. `"paid"` means your backend saw the payment: take the goods from your backend, not from this result. `Close()` closes the sheet.
 
 Call `XHubPay.Resume()` from `OnApplicationFocus(true)`: the game is in the foreground again and the sheet checks the order at once.
 
 ## The plugin and the request path
 
-`XHubPay.jslib` is written in ES5 only: Unity runs `.jslib` files through its own optimizer. It hands the sheet's messages to C# through `window.XHubToUnity`. If the backend answer is not JSON (an HTML 502 page, an empty answer), `XHubPay.cs` sends it as `bodyText` and the jslib turns it into a failed `reply`, so the sheet shows an error at once instead of waiting for its 20 s timeout. If the page has not mounted the sheet yet, an `open` is answered with `closed` and `NOT_MOUNTED`, or `Buy` would answer `busy` for ever. When there is no answer at all, the reply has no body and the sheet shows "no connection" with a retry.
+`XHubPay.jslib` is written in ES5 only: Unity runs `.jslib` files through its own optimizer. It hands the sheet's messages to C# through `window.XHubToUnity`. If the backend answer is not JSON (an HTML 502 page, an empty answer), `XHubPay.cs` sends it as `bodyText` and the jslib turns it into a failed `reply`, so the sheet shows an error at once instead of waiting for its 20 s timeout. If the page has not mounted the sheet yet, an `open` is answered with `closed` and `NOT_MOUNTED`, or `Buy` would fail with `BUSY` for ever. When there is no answer at all, the reply has no body and the sheet shows "no connection" with a retry.
 
 ## Phones
 

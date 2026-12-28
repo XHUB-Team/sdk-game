@@ -1,20 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startFlow, type FlowDeps, type PayTab } from '../../src/web/flow.js';
-import { BackendError, type GameBackend, type OrderView } from '../../src/web/types.js';
+import { BackendError, type Bank, type GameBackend, type OrderView } from '../../src/web/types.js';
 import { isAllowedPaymentUrl } from '../../src/web/urls.js';
 
 const ORDER: OrderView = { orderId: 'ord_1', productId: 'gems_100', amountRub: '170.00', state: 'new' };
 const PAY_URL = 'https://pay.x-hub.online/p/pay_1';
+const SBP_LINK = 'https://qr.nspk.ru/AS1?type=02&sum=17000&cur=RUB';
+const SBER: Bank = { id: 'b001', name: 'Сбербанк', short: 'Сбер', schema: 'bank100000000111', logo: null };
+const TBANK: Bank = { id: 'b002', name: 'Т-Банк', short: 'Т-Банк', schema: 'bank100000000004', logo: null };
+const inBank = (bank: Bank): string => `${bank.schema}://qr.nspk.ru/AS1?type=02&sum=17000&cur=RUB`;
 
 function setup(
-  over: { pay?: Partial<OrderView> | Error; tab?: boolean; create?: Error; polled?: Partial<OrderView>; payGate?: Promise<void>; skewMs?: number; getGate?: (call: number) => Promise<void> | undefined; payLater?: Partial<OrderView> } = {},
+  over: { pay?: Partial<OrderView> | Error; tab?: boolean; create?: Error; created?: Partial<OrderView>; polled?: Partial<OrderView>; payGate?: Promise<void>; skewMs?: number; getGate?: (call: number) => Promise<void> | undefined; payLater?: Partial<OrderView>; orderId?: string; createdLater?: Partial<OrderView>; banks?: boolean; lastBank?: Bank } = {},
 ) {
-  const calls = { get: 0, created: 0, paid_calls: 0, opened: [] as string[], tabClosed: 0, paid: [] as string[] };
+  const calls = { get: 0, created: 0, paid_calls: 0, opened: [] as string[], tabClosed: 0, paid: [] as string[], events: [] as object[] };
   let state: OrderView['state'] = 'payment_pending';
+  const own: Record<string, OrderView['state']> = {};
   const backend: GameBackend = {
     createOrder: vi.fn(async () => {
       if (over.create) throw over.create;
-      return { ...ORDER, orderId: calls.created++ === 0 ? ORDER.orderId : 'ord_2' };
+      const again = calls.created++ > 0 && over.createdLater;
+      return { ...ORDER, orderId: `ord_${calls.created}`, ...(again || over.created) };
     }),
     pay: vi.fn(async (orderId: string) => {
       await over.payGate;
@@ -22,21 +28,25 @@ function setup(
       const again = calls.paid_calls++ > 0 && over.payLater;
       return { ...ORDER, orderId, state: 'payment_pending' as const, paymentUrl: PAY_URL, ...(again || over.pay) };
     }),
-    getOrder: vi.fn(async () => {
+    getOrder: vi.fn(async (orderId: string) => {
       calls.get++;
       await over.getGate?.(calls.get);
-      return { ...ORDER, state, ...over.polled };
+      return { ...ORDER, orderId, state: own[orderId] ?? state, ...over.polled };
     }),
   };
   let visible = true;
+  let bank = over.lastBank ?? null;
   const tab: PayTab = { go: (url) => calls.opened.push(url), close: () => calls.tabClosed++ };
   const deps: FlowDeps = {
     backend,
     productId: 'gems_100',
+    orderId: over.orderId,
+    banks: over.banks ? { last: () => bank, remember: (next) => (bank = next) } : undefined,
     isAllowedUrl: (url) => isAllowedPaymentUrl(url),
     openTab: () => (over.tab === false ? null : tab),
     openUrl: (url) => calls.opened.push(url),
     onPaid: (id) => calls.paid.push(id),
+    event: (type, order, details) => calls.events.push({ type, orderId: order?.orderId, ...details }),
     render: () => {},
     now: () => Date.now() + (over.skewMs ?? 0),
     isVisible: () => visible,
@@ -46,7 +56,8 @@ function setup(
     flow,
     backend,
     calls,
-    setState: (s: OrderView['state']) => (state = s),
+    lastBank: () => bank,
+    setState: (s: OrderView['state'], orderId?: string) => (orderId ? (own[orderId] = s) : (state = s)),
     setVisible: (v: boolean) => (visible = v),
   };
 }
@@ -97,7 +108,7 @@ describe('flow', () => {
     expect(calls.get).toBeGreaterThanOrEqual(62);
   });
 
-  it('stops at expiresAt plus 60 s with closed and late_possible', async () => {
+  it('stops at expiresAt plus 60 s and answers pending', async () => {
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
     const { flow, calls } = setup({ pay: { expiresAt } });
     await vi.advanceTimersByTimeAsync(0);
@@ -110,7 +121,7 @@ describe('flow', () => {
     const polls = calls.get;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(calls.get).toBe(polls);
-    expect(flow.stop()).toEqual({ status: 'closed', orderId: 'ord_1', late_possible: true });
+    expect(flow.stop()).toEqual({ status: 'pending', orderId: 'ord_1' });
   });
 
   it('without expiresAt stops after 16 min', async () => {
@@ -193,10 +204,42 @@ describe('flow', () => {
     expect(backend.createOrder).toHaveBeenCalledTimes(1);
   });
 
-  it('closing before paying is cancelled', async () => {
+  it('closing before paying is closed', async () => {
     const { flow } = setup();
     await vi.advanceTimersByTimeAsync(0);
-    expect(flow.stop()).toEqual({ status: 'cancelled', orderId: 'ord_1' });
+    expect(flow.stop()).toEqual({ status: 'closed', orderId: 'ord_1' });
+  });
+
+  it('closing while a payment is waiting answers pending', async () => {
+    const { flow } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.stop()).toEqual({ status: 'pending', orderId: 'ord_1' });
+  });
+
+  it.each(['paid', 'delivered'] as const)('pay that answers %s shows success and opens no page', async (state) => {
+    const { flow, calls } = setup({ pay: { state } });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('success');
+    expect(calls.opened).toEqual([]);
+    expect(calls.tabClosed).toBe(1);
+    expect(calls.paid).toEqual(['ord_1']);
+    expect(flow.stop()).toEqual({ status: 'paid', orderId: 'ord_1' });
+  });
+
+  it.each(['closed', 'refunded'] as const)('pay that answers %s shows not paid and opens no page', async (state) => {
+    const { flow, calls } = setup({ pay: { state } });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('closed');
+    expect(calls.opened).toEqual([]);
+    expect(calls.tabClosed).toBe(1);
+    // Закрытый заказ меняется на новый молча, но один раз: сервер закрыл и его.
+    expect(flow.stop()).toEqual({ status: 'closed', orderId: 'ord_2' });
   });
 
   it('a poll that returns another order does not apply its result', async () => {
@@ -229,7 +272,7 @@ describe('flow', () => {
     await vi.advanceTimersByTimeAsync(0);
     flow.pay();
     await vi.advanceTimersByTimeAsync(0);
-    expect(flow.stop()).toEqual({ status: 'cancelled', orderId: 'ord_1' });
+    expect(flow.stop()).toEqual({ status: 'closed', orderId: 'ord_1' });
     release();
     await vi.advanceTimersByTimeAsync(0);
     expect(calls.tabClosed).toBe(1);
@@ -295,7 +338,7 @@ describe('flow', () => {
     expect(calls.get).toBe(polls);
   });
 
-  it('closed after the link expired carries late_possible; refunded does not', async () => {
+  it('closed after the link expired is pending: the payment may still arrive', async () => {
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
     const { flow, setState } = setup({ pay: { expiresAt } });
     await vi.advanceTimersByTimeAsync(0);
@@ -305,10 +348,10 @@ describe('flow', () => {
     setState('closed');
     await vi.advanceTimersByTimeAsync(5_000);
     expect(flow.view.screen).toBe('closed');
-    expect(flow.stop()).toEqual({ status: 'closed', orderId: 'ord_1', late_possible: true });
+    expect(flow.stop()).toEqual({ status: 'pending', orderId: 'ord_1' });
   });
 
-  it('closed before the link expired has no late_possible', async () => {
+  it('closed before the link expired is closed', async () => {
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
     const { flow, setState } = setup({ pay: { expiresAt } });
     await vi.advanceTimersByTimeAsync(0);
@@ -406,7 +449,7 @@ describe('flow', () => {
     expect(flow.view.screen).toBe('timeout');
   });
 
-  it('a closed order with a device clock ahead of the server has no late_possible while the link is still alive', async () => {
+  it('a closed order with a device clock ahead of the server is closed while the link is still alive', async () => {
     const serverNow = Date.now();
     const expiresAt = new Date(serverNow + 15 * 60_000).toISOString();
     const { flow, setState } = setup({ pay: { expiresAt, serverTime: new Date(serverNow).toISOString() }, skewMs: 20 * 60_000 });
@@ -431,7 +474,7 @@ describe('flow', () => {
     expect(calls.get).toBe(polls);
   });
 
-  it('a refunded order after the link expired has no late_possible', async () => {
+  it('a refunded order after the link expired is closed', async () => {
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
     const { flow, setState } = setup({ pay: { expiresAt } });
     await vi.advanceTimersByTimeAsync(0);
@@ -442,5 +485,644 @@ describe('flow', () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(flow.view.screen).toBe('closed');
     expect(flow.stop()).toEqual({ status: 'closed', orderId: 'ord_1' });
+  });
+});
+
+describe('restored order', () => {
+  it('waits for the order it was opened with and never creates another one', async () => {
+    const { flow, backend, setState } = setup({ orderId: 'ord_1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('waiting');
+    setState('paid');
+    flow.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('success');
+    expect(flow.stop()).toEqual({ status: 'paid', orderId: 'ord_1' });
+    expect(backend.createOrder).not.toHaveBeenCalled();
+  });
+
+  it('shows the outcome at once when the order was paid while the game was dead', async () => {
+    const { flow, calls } = setup({ orderId: 'ord_1', polled: { state: 'paid' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('success');
+    expect(calls.paid).toEqual(['ord_1']);
+  });
+
+  it('starts clean when the order has no payment: the server may already have tied it to another method', async () => {
+    const { flow, backend } = setup({ orderId: 'ord_lost', polled: { state: 'new' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view).toMatchObject({ screen: 'pick', busy: false });
+    flow.setMethod('card');
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backend.pay).toHaveBeenCalledWith('ord_1', 'card');
+  });
+
+  it('a sheet closed while such an order is being read creates nothing', async () => {
+    let release = (): void => {};
+    const { flow, backend } = setup({ orderId: 'ord_1', polled: { state: 'new' }, getGate: () => new Promise<void>((resolve) => (release = resolve)) });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.stop();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backend.createOrder).not.toHaveBeenCalled();
+  });
+
+  it('retries the same order after a network failure', async () => {
+    const { flow, backend } = setup({ orderId: 'ord_1', getGate: (call) => (call === 1 ? Promise.reject(new BackendError('NETWORK')) : undefined) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('offline');
+    flow.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('waiting');
+    expect(backend.createOrder).not.toHaveBeenCalled();
+  });
+});
+
+describe('methods of the order', () => {
+  it('methods come from the order in server order, the first one is chosen', async () => {
+    const { flow, backend } = setup({ created: { methods: ['card', 'sbp'] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.methods).toEqual(['card', 'sbp']);
+    expect(flow.view.method).toBe('card');
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backend.pay).toHaveBeenCalledWith('ord_1', 'card');
+  });
+
+  it('one method is chosen and the missing one cannot be picked', async () => {
+    const { flow } = setup({ created: { methods: ['card'] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.method).toBe('card');
+    flow.setMethod('sbp');
+    expect(flow.view.method).toBe('card');
+  });
+
+  it('a method tapped before the order arrived gives way when the order does not offer it', async () => {
+    const { flow } = setup({ created: { methods: ['sbp'] } });
+    flow.setMethod('card');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.method).toBe('sbp');
+  });
+
+  it('without methods both are offered', async () => {
+    const { flow } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.methods).toEqual(['sbp', 'card']);
+    expect(flow.view.method).toBe('sbp');
+  });
+
+  it('no method for the order makes payment unavailable', async () => {
+    const { flow } = setup({ created: { methods: [] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('unavailable');
+    expect(flow.stop()).toEqual({ status: 'failed', orderId: 'ord_1', reason: 'NO_PAYMENT_METHODS' });
+  });
+
+  it('a restored order that was never paid for and has no method is unavailable too', async () => {
+    const { flow } = setup({ orderId: 'ord_1', polled: { state: 'new' }, created: { methods: [] } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('unavailable');
+    expect(flow.stop()).toEqual({ status: 'failed', orderId: 'ord_1', reason: 'NO_PAYMENT_METHODS' });
+  });
+
+  it('a method the player tapped survives a new order', async () => {
+    const { flow, backend, setState } = setup({ created: { methods: ['sbp', 'card'] } });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.setMethod('card');
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    setState('closed');
+    await vi.advanceTimersByTimeAsync(2_000);
+    flow.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backend.createOrder).toHaveBeenCalledTimes(2);
+    expect(flow.view.screen).toBe('pick');
+    expect(flow.view.method).toBe('card');
+  });
+
+  it.each(['paid', 'delivered'] as const)('a new order that is already %s shows success', async (state) => {
+    const { flow, calls } = setup({ created: { state } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('success');
+    expect(calls.paid).toEqual(['ord_1']);
+    expect(flow.stop()).toEqual({ status: 'paid', orderId: 'ord_1' });
+  });
+});
+
+describe('closing while the order of a restored sheet is being read', () => {
+  const never = (): Promise<void> => new Promise(() => {});
+
+  it('answers pending with the id of the order', async () => {
+    const { flow, backend } = setup({ orderId: 'ord_1', getGate: never });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(backend.getOrder).toHaveBeenCalledWith('ord_1');
+    expect(flow.stop()).toEqual({ status: 'pending', orderId: 'ord_1' });
+  });
+
+  it('answers pending while the read is repeated after a lost connection', async () => {
+    const { flow } = setup({ orderId: 'ord_1', getGate: (call) => (call === 1 ? Promise.reject(new BackendError('NETWORK')) : never()) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('offline');
+    flow.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.stop()).toEqual({ status: 'pending', orderId: 'ord_1' });
+  });
+
+  it('a read that failed answers failed', async () => {
+    const { flow } = setup({ orderId: 'ord_1', getGate: () => Promise.reject(new BackendError('NETWORK')) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.stop()).toEqual({ status: 'failed', reason: 'NETWORK' });
+  });
+});
+
+describe('a purchase starts clean and the choice stays open', () => {
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const paid = async (over: Parameters<typeof setup>[0] = {}) => {
+    const game = setup(over);
+    await settle();
+    game.flow.pay();
+    await settle();
+    expect(game.flow.view.screen).toBe('waiting');
+    return game;
+  };
+
+  it('every purchase starts clean', async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v), removeItem: (k: string) => stored.delete(k) });
+    const first = await paid();
+    expect(first.flow.stop()).toEqual({ status: 'pending', orderId: 'ord_1' });
+    const next = setup();
+    await settle();
+    expect(next.backend.getOrder).not.toHaveBeenCalled();
+    expect(next.backend.createOrder).toHaveBeenCalledOnce();
+    expect(next.flow.view).toMatchObject({ screen: 'pick', busy: false, method: 'sbp' });
+    expect([...stored.keys()].filter((k) => k.includes('order'))).toEqual([]);
+    vi.unstubAllGlobals();
+  });
+
+  it('an old game server still takes the payment', async () => {
+    const { flow, backend, calls } = setup({ banks: true, created: { orderId: 'ord_1', state: 'payment_pending', paymentUrl: PAY_URL } });
+    await settle();
+    expect(flow.view).toMatchObject({ screen: 'pick', busy: false, methods: ['sbp', 'card'] });
+    flow.setMethod('card');
+    flow.pay();
+    await settle();
+    expect(backend.pay).toHaveBeenCalledWith('ord_1', 'card');
+    expect(calls.opened).toEqual([PAY_URL]);
+    expect(flow.view.screen).toBe('waiting');
+  });
+
+  it('the waiting screen returns to the choice and still sees the payment', async () => {
+    const { flow, calls, setState } = await paid();
+    flow.back();
+    expect(flow.view).toMatchObject({ screen: 'pick', busy: false });
+    const before = calls.get;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls.get).toBe(before + 1);
+    setState('paid');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(flow.view.screen).toBe('success');
+    expect(calls.paid).toEqual(['ord_1']);
+  });
+
+  it('closing on the choice after a payment was started is pending', async () => {
+    const { flow } = await paid();
+    flow.back();
+    expect(flow.stop()).toEqual({ status: 'pending', orderId: 'ord_1' });
+  });
+
+  it('the same method pays the same order', async () => {
+    const { flow, backend } = await paid();
+    flow.back();
+    flow.pay();
+    await settle();
+    expect(vi.mocked(backend.pay).mock.calls).toEqual([['ord_1', 'sbp'], ['ord_1', 'sbp']]);
+    expect(backend.createOrder).toHaveBeenCalledOnce();
+    expect(flow.view.screen).toBe('waiting');
+  });
+
+  it('another method starts a new order at once', async () => {
+    const { flow, backend, calls } = await paid();
+    flow.back();
+    flow.setMethod('card');
+    flow.pay();
+    await settle();
+    expect(vi.mocked(backend.pay).mock.calls).toEqual([['ord_1', 'sbp'], ['ord_2', 'card']]);
+    expect(calls.get, 'the former order is read once').toBe(1);
+    expect(calls.opened).toHaveLength(2);
+    expect(flow.view.screen).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(vi.mocked(backend.getOrder).mock.lastCall).toEqual(['ord_2']);
+  });
+
+  it('a paid order is found before switching the method', async () => {
+    const { flow, backend, calls, setState } = await paid();
+    flow.back();
+    flow.setMethod('card');
+    setState('paid');
+    flow.pay();
+    await settle();
+    expect(flow.view.screen).toBe('success');
+    expect(calls.paid).toEqual(['ord_1']);
+    expect(backend.createOrder).toHaveBeenCalledOnce();
+    expect(calls.opened).toHaveLength(1);
+    expect(calls.tabClosed).toBe(1);
+  });
+
+  it('no connection while switching the method: nothing is created, retry goes on', async () => {
+    const { flow, backend } = await paid({ getGate: (call) => (call === 1 ? Promise.reject(new BackendError('NETWORK')) : undefined) });
+    flow.back();
+    flow.setMethod('card');
+    flow.pay();
+    await settle();
+    expect(flow.view.screen).toBe('offline');
+    expect(backend.createOrder).toHaveBeenCalledOnce();
+    flow.retry();
+    await settle();
+    expect(flow.view.screen).toBe('waiting');
+    expect(vi.mocked(backend.pay).mock.lastCall).toEqual(['ord_2', 'card']);
+  });
+
+  it('a former order the server no longer knows does not stop the switch', async () => {
+    const { flow, backend } = await paid({ getGate: () => Promise.reject(new BackendError('ORDER_CLOSED')) });
+    flow.back();
+    flow.setMethod('card');
+    flow.pay();
+    await settle();
+    expect(vi.mocked(backend.pay).mock.lastCall).toEqual(['ord_2', 'card']);
+  });
+
+  it('a new order with another amount is shown first and not paid', async () => {
+    const { flow, backend, calls } = await paid({ createdLater: { amountRub: '190.00' } });
+    flow.back();
+    flow.setMethod('card');
+    flow.pay();
+    await settle();
+    expect(flow.view).toMatchObject({ screen: 'pick', busy: false, amountRub: '190.00', method: 'card' });
+    expect(backend.pay).toHaveBeenCalledOnce();
+    expect(calls.tabClosed).toBe(1);
+    flow.pay();
+    await settle();
+    expect(vi.mocked(backend.pay).mock.lastCall).toEqual(['ord_2', 'card']);
+  });
+
+  it('an order that expired on the choice is replaced silently', async () => {
+    const { flow, backend, setState } = await paid();
+    flow.back();
+    setState('closed', 'ord_1');
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(flow.view.screen).toBe('pick');
+    flow.pay();
+    await settle();
+    expect(vi.mocked(backend.pay).mock.lastCall).toEqual(['ord_2', 'sbp']);
+    expect(flow.view.screen).toBe('waiting');
+  });
+
+  it('an order whose link ran out while nobody asked is replaced too', async () => {
+    const { flow, backend } = await paid({ pay: { expiresAt: new Date(Date.now() + 60_000).toISOString() } });
+    flow.back();
+    vi.setSystemTime(Date.now() + 61_000);
+    flow.pay();
+    await settle();
+    expect(vi.mocked(backend.pay).mock.lastCall).toEqual(['ord_2', 'sbp']);
+  });
+
+  it('a new order the server closed before the tap is replaced silently', async () => {
+    const { flow, backend } = setup();
+    vi.mocked(backend.pay).mockRejectedValueOnce(new BackendError('ORDER_CLOSED'));
+    await settle();
+    flow.pay();
+    await settle();
+    expect(vi.mocked(backend.pay).mock.calls).toEqual([['ord_1', 'sbp'], ['ord_2', 'sbp']]);
+    expect(flow.view.screen).toBe('waiting');
+  });
+
+  it('a former order paid while the new one is being taken shows success and opens nothing', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { flow, backend, calls, setState } = await paid({ getGate: (call) => (call === 1 ? gate : undefined) });
+    flow.back();
+    flow.setMethod('card');
+    flow.pay();
+    setState('paid');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(flow.view.screen).toBe('success');
+    release();
+    await settle();
+    expect(backend.createOrder).toHaveBeenCalledOnce();
+    expect(calls.paid).toEqual(['ord_1']);
+    expect(calls.opened).toHaveLength(1);
+  });
+
+  it('success seen while the next tap is failing stays on the screen', async () => {
+    const { flow, backend, setState } = await paid();
+    let lose!: (err: Error) => void;
+    vi.mocked(backend.pay).mockImplementationOnce(() => new Promise((_, reject) => (lose = reject)));
+    flow.back();
+    flow.pay();
+    setState('paid');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(flow.view.screen).toBe('success');
+    lose(new BackendError('NETWORK'));
+    await settle();
+    expect(flow.view.screen).toBe('success');
+    expect(flow.stop()).toEqual({ status: 'paid', orderId: 'ord_1' });
+  });
+});
+
+describe('banks in the sheet', () => {
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const banks = async (over: Parameters<typeof setup>[0] = {}) => {
+    const game = setup({ banks: true, pay: { sbpLink: SBP_LINK }, ...over });
+    await settle();
+    game.flow.pay();
+    return game;
+  };
+
+  it('banks are shown for sbp when the host gives them', async () => {
+    const { flow, backend } = await banks({ lastBank: TBANK });
+    expect(flow.view.screen).toBe('banks');
+    flow.allBanks();
+    expect(flow.view.screen).toBe('banks-all');
+    flow.back();
+    expect(flow.view.screen).toBe('banks');
+    flow.back();
+    expect(flow.view.screen).toBe('pick');
+    expect(backend.pay).not.toHaveBeenCalled();
+    flow.setMethod('card');
+    flow.pay();
+    await settle();
+    expect(backend.pay).toHaveBeenCalledWith('ord_1', 'card');
+    expect(flow.view).toMatchObject({ screen: 'waiting', bank: null });
+  });
+
+  it('the bank application opens after a tap', async () => {
+    const { flow, backend, calls, lastBank } = await banks();
+    flow.pickBank(SBER);
+    expect(flow.view).toMatchObject({ screen: 'banks', busy: true, bank: SBER });
+    await settle();
+    expect(backend.pay).toHaveBeenCalledWith('ord_1', 'sbp');
+    expect(calls.opened).toEqual([inBank(SBER)]);
+    expect(flow.view).toMatchObject({ screen: 'waiting', bank: SBER });
+    expect(lastBank()).toEqual(SBER);
+    flow.reopen();
+    expect(calls.opened).toEqual([inBank(SBER), inBank(SBER)]);
+  });
+
+  it.each([undefined, 'https://evil.example/AS1'])('without a bank link the payment page opens (%s)', async (sbpLink) => {
+    const { flow, calls } = await banks({ pay: { sbpLink } });
+    flow.pickBank(SBER);
+    await settle();
+    expect(calls.opened).toEqual([PAY_URL]);
+    expect(flow.view, 'the wait is not about the bank application').toMatchObject({ screen: 'waiting', bank: null });
+    flow.reopen();
+    expect(calls.opened).toEqual([PAY_URL, PAY_URL]);
+  });
+
+  it('a double tap on a bank pays once', async () => {
+    const { flow, backend, calls } = await banks();
+    flow.pickBank(SBER);
+    flow.pickBank(SBER);
+    flow.pickBank(TBANK);
+    flow.allBanks();
+    flow.back();
+    await settle();
+    expect(backend.pay).toHaveBeenCalledOnce();
+    expect(calls.opened).toEqual([inBank(SBER)]);
+  });
+
+  it('another bank uses the same payment', async () => {
+    const { flow, backend, calls } = await banks();
+    flow.pickBank(SBER);
+    await settle();
+    flow.back();
+    expect(flow.view.screen).toBe('pick');
+    flow.pay();
+    flow.pickBank(TBANK);
+    await settle();
+    expect(vi.mocked(backend.pay).mock.calls.map(([id]) => id)).toEqual(['ord_1', 'ord_1']);
+    expect(backend.createOrder).toHaveBeenCalledOnce();
+    expect(calls.opened).toEqual([inBank(SBER), inBank(TBANK)]);
+    expect(flow.view.bank).toEqual(TBANK);
+  });
+
+  it('a missing bank application returns to the banks', async () => {
+    const { flow, backend, calls, setState } = await banks();
+    flow.pickBank(SBER);
+    await settle();
+    flow.openFailed();
+    expect(flow.view).toMatchObject({ screen: 'banks', bankMissing: true, busy: false });
+    flow.resume();
+    expect(calls.events.map((e) => (e as { type: string }).type), 'the player went nowhere').not.toContain('returned');
+    flow.pickBank(TBANK);
+    expect(flow.view.bankMissing).toBe(false);
+    await settle();
+    expect(backend.createOrder).toHaveBeenCalledOnce();
+    expect(calls.opened).toEqual([inBank(SBER), inBank(TBANK)]);
+    flow.openFailed();
+    setState('paid');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(flow.view.screen, 'the payment is seen from the banks too').toBe('success');
+  });
+
+  it('an order that expired on the banks keeps the screen and the tap takes a new one', async () => {
+    const { flow, backend, setState } = await banks();
+    flow.pickBank(SBER);
+    await settle();
+    flow.back();
+    flow.pay();
+    flow.allBanks();
+    setState('closed', 'ord_1');
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(flow.view.screen).toBe('banks-all');
+    flow.pickBank(TBANK);
+    await settle();
+    expect(vi.mocked(backend.pay).mock.lastCall).toEqual(['ord_2', 'sbp']);
+  });
+
+  it('a bank whose application is missing is not remembered', async () => {
+    const { flow, lastBank } = await banks({ lastBank: TBANK });
+    flow.pickBank(SBER);
+    await settle();
+    expect(lastBank(), 'a sheet restored after the bank needs it').toEqual(SBER);
+    flow.openFailed();
+    expect(lastBank()).toEqual(TBANK);
+    const first = await banks();
+    first.flow.pickBank(SBER);
+    await settle();
+    first.flow.openFailed();
+    expect(first.lastBank()).toBeNull();
+  });
+
+  it('the system back steps from the list to the tiles and to the choice, elsewhere it has no step', async () => {
+    const { flow } = await banks();
+    flow.allBanks();
+    expect(flow.stepBack()).toBe(true);
+    expect(flow.view.screen).toBe('banks');
+    expect(flow.stepBack()).toBe(true);
+    expect(flow.view.screen).toBe('pick');
+    expect(flow.stepBack()).toBe(false);
+    flow.pay();
+    flow.pickBank(SBER);
+    expect(flow.stepBack(), 'the payment is being made').toBe(false);
+    await settle();
+    expect(flow.stepBack()).toBe(false);
+    expect(flow.view.screen).toBe('waiting');
+  });
+
+  it('a sheet restored after the bank opens the same bank again', async () => {
+    const { flow, calls, backend } = setup({ banks: true, lastBank: SBER, orderId: 'ord_1', polled: { sbpLink: SBP_LINK, paymentUrl: PAY_URL, methods: ['card', 'sbp'] } });
+    await settle();
+    expect(flow.view).toMatchObject({ screen: 'waiting', method: 'sbp', bank: SBER });
+    flow.reopen();
+    expect(calls.opened).toEqual([inBank(SBER)]);
+    flow.back();
+    flow.pay();
+    flow.pickBank(TBANK);
+    await settle();
+    expect(backend.pay).toHaveBeenCalledWith('ord_1', 'sbp');
+    expect(backend.createOrder).not.toHaveBeenCalled();
+  });
+});
+
+describe('polling after a return', () => {
+  const page = async (over: Parameters<typeof setup>[0] = {}) => {
+    const game = setup(over);
+    await vi.advanceTimersByTimeAsync(0);
+    game.flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    return game;
+  };
+  const askedDuring = async (calls: { get: number }, ms: number): Promise<number> => {
+    const before = calls.get;
+    await vi.advanceTimersByTimeAsync(ms);
+    return calls.get - before;
+  };
+
+  it('asks at once, then every second for 30 seconds, then at the former pace', async () => {
+    const { flow, calls } = await page();
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(await askedDuring(calls, 10_000), 'every 5 seconds before the return').toBe(2);
+    flow.resume();
+    expect(await askedDuring(calls, 0), 'at once').toBe(1);
+    expect(await askedDuring(calls, 30_000)).toBe(30);
+    expect(await askedDuring(calls, 10_000), 'every 5 seconds again').toBe(2);
+  });
+
+  it('never asks twice at once: a slow answer moves the next question', async () => {
+    let running = 0;
+    let most = 0;
+    const slow = async (): Promise<void> => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      running--;
+    };
+    const { flow, calls } = await page({ getGate: slow });
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(calls.get).toBe(1);
+    flow.resume();
+    flow.resume();
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(calls.get, 'the first answer is still on its way').toBe(1);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(calls.get, 'asked at once after it').toBe(2);
+    expect(await askedDuring(calls, 12_000), 'three seconds of answer and one of pause').toBe(3);
+    expect(most).toBe(1);
+  });
+
+  it('does not wait for an answer lost while the game was frozen', async () => {
+    const { flow, calls } = await page({ getGate: (call) => (call === 1 ? new Promise(() => {}) : undefined) });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls.get).toBe(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    flow.resume();
+    expect(await askedDuring(calls, 1_000)).toBe(2);
+  });
+
+  it('is quick for an order the sheet came back to', async () => {
+    const { calls } = setup({ orderId: 'ord_1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await askedDuring(calls, 5_000)).toBe(5);
+  });
+
+  it('shows the outcome with the first answer after the return', async () => {
+    const { flow, setState } = await page();
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    setState('paid');
+    flow.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.view.screen).toBe('success');
+  });
+});
+
+describe('steps of the window', () => {
+  const types = (events: object[]) => events.map((e) => (e as { type: string }).type);
+
+  it('reports each step once in its place', async () => {
+    const { flow, calls, setState } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    flow.setMethod('card');
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    flow.resume();
+    flow.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    setState('paid');
+    flow.resume();
+    await vi.advanceTimersByTimeAsync(2_000);
+    flow.stop();
+    expect(calls.events).toEqual([
+      { type: 'sheet_opened' },
+      { type: 'method_chosen', orderId: 'ord_1', method: 'card' },
+      { type: 'pay_started', orderId: 'ord_1', method: 'card' },
+      { type: 'link_opened', orderId: 'ord_1', method: 'card' },
+      { type: 'returned', orderId: 'ord_1' },
+      { type: 'paid', orderId: 'ord_1' },
+      { type: 'closed', orderId: 'ord_1', screen: 'success' },
+    ]);
+  });
+
+  it('reopening reports link_opened again and one return', async () => {
+    const { flow, calls } = setup();
+    await vi.advanceTimersByTimeAsync(0);
+    flow.pay();
+    await vi.advanceTimersByTimeAsync(0);
+    flow.resume();
+    flow.reopen();
+    flow.resume();
+    flow.resume();
+    expect(types(calls.events)).toEqual(['sheet_opened', 'pay_started', 'link_opened', 'returned', 'link_opened', 'returned']);
+  });
+
+  it('closing during opening reports closed on opening', async () => {
+    const { flow, calls } = setup({ payGate: new Promise(() => {}) });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.pay();
+    flow.stop();
+    expect(calls.events.at(-1)).toEqual({ type: 'closed', orderId: 'ord_1', screen: 'opening' });
+  });
+
+  it('a restored live payment reports the return', async () => {
+    const { flow, calls } = setup({ orderId: 'ord_1' });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.resume();
+    expect(types(calls.events)).toEqual(['sheet_opened', 'returned']);
+  });
+
+  it('a restored order without a payment reports no return', async () => {
+    const { calls } = setup({ orderId: 'ord_1', polled: { state: 'new' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(types(calls.events)).toEqual(['sheet_opened']);
+  });
+
+  it('closed is the last step even when the order is read after it', async () => {
+    let release = (): void => {};
+    const { flow, calls } = setup({ orderId: 'ord_1', getGate: () => new Promise<void>((resolve) => (release = resolve)) });
+    await vi.advanceTimersByTimeAsync(0);
+    flow.stop();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(types(calls.events)).toEqual(['sheet_opened', 'closed']);
   });
 });

@@ -50,6 +50,11 @@ describe('verifyWebhook', () => {
     expect(code(() => verifyWebhook({ rawBody: BODY, headers: h, secret: SECRET, now: NOW }))).toBe('BAD_SIGNATURE');
   });
 
+  it('refuses to work with an empty secret: anyone can sign with it', () => {
+    const forged = headers({ 'x-webhook-signature': sign(BODY, NOW.toISOString(), '') });
+    expect(() => verifyWebhook({ rawBody: BODY, headers: forged, secret: '', now: NOW })).toThrow('secret must be a non-empty string');
+  });
+
   it('rejects a body changed by one byte', () => {
     const changed = BODY.replace('pay_1', 'pay_2');
     expect(code(() => verifyWebhook({ rawBody: changed, headers: headers(), secret: SECRET, now: NOW }))).toBe(

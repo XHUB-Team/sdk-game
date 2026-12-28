@@ -7,7 +7,7 @@ using UnityEngine.Networking;
 
 namespace XHubExample
 {
-    [Serializable] public sealed class BuyResult { public string status; public string orderId; public string reason; public bool late_possible; }
+    [Serializable] public sealed class BuyResult { public string status; public string orderId; public string reason; }
 
     public static class XHubPay
     {
@@ -50,7 +50,7 @@ namespace XHubExample
 
         public static void Buy(string productId, string title, string description, Action<BuyResult> done)
         {
-            if (buying != null) { done(new BuyResult { status = "busy" }); return; }
+            if (buying != null) { done(new BuyResult { status = "failed", reason = "BUSY" }); return; }
             buying = done;
             XHubSheetDeliver(JsonUtility.ToJson(new Open { productId = productId, display = new Display { title = title, description = description } }));
         }

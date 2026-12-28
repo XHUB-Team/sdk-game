@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { XHubWebhookError } from './errors.js';
+import { XHubWebhookError, inputError } from './errors.js';
 
 const MAX_AGE_MS = 5 * 60 * 1000;
 
@@ -26,6 +26,7 @@ function header(headers: VerifyWebhookInput['headers'], name: string): string {
 }
 
 export function verifyWebhook(input: VerifyWebhookInput): VerifiedWebhook {
+  if (!input.secret) throw inputError('secret must be a non-empty string');
   const webhookId = header(input.headers, 'x-webhook-id');
   const timestamp = header(input.headers, 'x-webhook-timestamp');
   const signature = header(input.headers, 'x-webhook-signature');

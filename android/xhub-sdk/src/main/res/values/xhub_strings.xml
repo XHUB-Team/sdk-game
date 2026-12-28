@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xhub_page">Payment page</string>
+    <string name="xhub_page_close">Close the payment page</string>
+    <string name="xhub_page_failed">No connection</string>
+    <string name="xhub_page_failed_note">Check the internet and retry</string>
+    <string name="xhub_page_retry">Retry</string>
+</resources>
